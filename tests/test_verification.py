@@ -1,8 +1,10 @@
 """Tests for Automated Allowable Verification and Discrepancy Detection."""
 
-import pytest
+import json
+from pathlib import Path
 from src.verification.discrepancy_detector import DiscrepancyDetector
 from src.verification.audit_log_generator import AuditLogGenerator
+from src.verification.validation_runner import ValidationRunner
 from src.models.pricing_models import (
     PricedClaim,
     PricedClaimLine,
@@ -34,7 +36,6 @@ def test_discrepancy_detector_flags_allowable_mismatch():
         ],
     )
 
-    # Expecting $180.00 (which differs from $165.00)
     ground_truth = {
         "claim_id": "CLM-DISC-01",
         "expected_total_allowable": 180.00,
@@ -76,7 +77,6 @@ def test_discrepancy_detector_flags_disposition_mismatch():
         ],
     )
 
-    # Expected PAID
     ground_truth = {
         "claim_id": "CLM-DISC-02",
         "expected_total_allowable": 165.00,
@@ -93,6 +93,65 @@ def test_discrepancy_detector_flags_disposition_mismatch():
     discrepancies = detector.compare_claim(priced, ground_truth)
     disp_discs = [d for d in discrepancies if d.discrepancy_type == DiscrepancyType.DISPOSITION_MISMATCH]
     assert len(disp_discs) >= 1
+
+
+def test_discrepancy_detector_respects_falsy_zero_allowable():
+    detector = DiscrepancyDetector()
+    assert detector.max_variance_tolerance == 0.0001  # Wired from configs/pricing_hub_config.yaml
+
+    priced = PricedClaim(
+        claim_id="CLM-ZERO-01",
+        total_billed=250.0,
+        total_allowable=0.00,
+        overall_disposition=ClaimLineDisposition.DENIED,
+        contract_id="CTR-COMM-2026",
+        lines=[],
+    )
+    # Primary key is explicitly 0.0 while fallback key is non-zero; must NOT skip 0.0
+    ground_truth = {
+        "claim_id": "CLM-ZERO-01",
+        "expected_total_allowable": 0.0,
+        "expected_allowable_amount": 165.0,
+        "expected_disposition": "DENIED",
+    }
+    assert detector.compare_claim(priced, ground_truth) == []
+
+
+def test_validation_runner_fails_closed_on_uncontracted_npi_and_tracks_unverified(repo_root: Path, tmp_path: Path):
+    runner = ValidationRunner(
+        contracts_dir=str(repo_root / "data" / "contracts"),
+        policies_dir=str(repo_root / "data" / "policies"),
+    )
+
+    # 1. Uncontracted provider NPI must fail with explicit discrepancy (no arbitrary LOB fallback)
+    uncontracted_file = tmp_path / "uncontracted.json"
+    uncontracted_file.write_text(json.dumps([
+        {
+            "claim_id": "CLM-UNCONTRACTED-1",
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "COMMERCIAL",
+            "member_id": "MEM-COMM-001",
+            "billing_provider_npi": "9999999999",
+            "rendering_provider_npi": "9999999999",
+            "principal_diagnosis": "I10",
+            "total_billed_amount": 250.0,
+            "expected_total_allowable": 165.0,
+            "expected_disposition": "PAID",
+            "lines": [{"line_number": 1, "procedure_code": "99214", "billed_amount": 250.0}],
+        }
+    ]), encoding="utf-8")
+    res = runner.run_validation(str(uncontracted_file))
+    assert res["failed_claims"] == 1
+    assert res["total_discrepancies"] == 1
+    assert "9999999999" in res["discrepancies"][0]["root_cause"]
+
+    # 2. Raw X12 without ground truth must NOT claim verified parity
+    x12_res = runner.run_validation(str(repo_root / "data" / "claims_x12" / "sample_837p_professional.x12"))
+    assert x12_res["ground_truth_checked_claims"] == 0
+    assert x12_res["unverified_claims"] == 1
+    assert x12_res["ground_truth_verified"] is False
+    assert x12_res["concordance_rate"] is None
+    assert x12_res["total_allowable"] == 165.00
 
 
 def test_audit_log_generation():

@@ -3,16 +3,18 @@
 import json
 import os
 from typing import Dict, Any, Optional
+from src.config import resolve_data_path
 
 
 class BenefitAccumulatorCog:
     """Calculates member benefit cost-sharing, deductibles remaining, and network tier."""
 
-    def __init__(self, benefits_file: str = "data/benefits/member_benefits_accumulators.json"):
-        self.members: Dict[str, Any] = {}
-        if os.path.exists(benefits_file):
-            with open(benefits_file, "r") as f:
-                self.members = json.load(f)
+    def __init__(self, benefits_file: Optional[str] = None):
+        path = benefits_file or resolve_data_path("benefits", "member_benefits_accumulators.json")
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Benefits file not found: {path}")
+        with open(path, "r", encoding="utf-8") as f:
+            self.members: Dict[str, Any] = json.load(f)
 
     def evaluate_benefits(self, member_id: str, is_in_network: bool = True) -> Optional[Dict[str, Any]]:
         record = self.members.get(member_id)

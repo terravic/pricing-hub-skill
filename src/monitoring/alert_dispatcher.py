@@ -2,13 +2,24 @@
 
 import uuid
 from datetime import datetime, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 from src.models.monitoring_models import (
     PricingHubAlert,
     AlertSeverity,
     PricingLoadRecord,
     LoadStatus,
 )
+
+
+def _format_duration(seconds: int) -> str:
+    """Formats a duration in seconds without truncating sub-hour intervals to '0 hours'."""
+    if seconds >= 3600:
+        hours = seconds / 3600
+        return f"{int(hours)} hours" if seconds % 3600 == 0 else f"{hours:.1f} hours"
+    if seconds >= 60:
+        mins = seconds / 60
+        return f"{int(mins)} minutes" if seconds % 60 == 0 else f"{mins:.1f} minutes"
+    return f"{seconds} seconds"
 
 
 class AlertDispatcher:
@@ -41,12 +52,14 @@ class AlertDispatcher:
         record: PricingLoadRecord,
     ) -> PricingHubAlert:
         """Dispatches an alert when load duration exceeds its target SLA."""
+        target_str = _format_duration(record.target_sla_seconds)
+        elapsed_str = _format_duration(record.elapsed_seconds)
         alert = PricingHubAlert(
             alert_id=f"ALT-SLA-{uuid.uuid4().hex[:8].upper()}",
             timestamp=datetime.now(timezone.utc).isoformat(),
-            severity=AlertSeverity.WARNING if record.status != LoadStatus.STALLED else AlertSeverity.CRITICAL,
+            severity=AlertSeverity.CRITICAL if record.status == LoadStatus.STALLED else AlertSeverity.WARNING,
             alert_type="SLA_BREACH_WARNING",
-            message=f"Pricing Load '{record.load_id}' has breached target SLA of {record.target_sla_seconds // 3600} hours (Elapsed: {record.elapsed_seconds // 3600} hours).",
+            message=f"Pricing Load '{record.load_id}' has breached target SLA of {target_str} (Elapsed: {elapsed_str}).",
             load_id=record.load_id,
             action_required="Escalate to Pricing Operations Lead; expedite bottleneck resolution.",
         )

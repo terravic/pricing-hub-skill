@@ -2,13 +2,12 @@
 
 import uuid
 from datetime import datetime, timezone
-from typing import Dict, List, Any, Optional
+from typing import Dict, Any, Optional
+from src.config import load_config
 from src.models.monitoring_models import (
     PricingLoadRecord,
     LoadStatus,
     BottleneckReason,
-    PricingHubAlert,
-    AlertSeverity,
 )
 from src.monitoring.bottleneck_analyzer import BottleneckAnalyzer
 from src.monitoring.alert_dispatcher import AlertDispatcher
@@ -18,8 +17,13 @@ from src.models.contract_models import ContractRateCard
 class PricingLoadTracker:
     """Monitors all pricing loads in real time, categorizes statuses, and pinpoints bottlenecks."""
 
-    def __init__(self, target_sla_seconds: int = 14400):
-        self.target_sla_seconds = target_sla_seconds
+    def __init__(self, target_sla_seconds: Optional[int] = None):
+        sla_cfg = load_config().get("sla_thresholds", {})
+        self.target_sla_seconds = (
+            int(sla_cfg.get("stalled_sla_limit_seconds", 14400))
+            if target_sla_seconds is None
+            else int(target_sla_seconds)
+        )
         self.loads: Dict[str, PricingLoadRecord] = {}
         self.analyzer = BottleneckAnalyzer()
         self.dispatcher = AlertDispatcher()
@@ -76,12 +80,7 @@ class PricingLoadTracker:
 
         record.updated_at = datetime.now(timezone.utc).isoformat()
 
-        # Check SLA breach
-        if record.elapsed_seconds > record.target_sla_seconds and not record.is_sla_breached:
-            record.is_sla_breached = True
-            self.dispatcher.dispatch_sla_breach_alert(record)
-
-        # Run Bottleneck Diagnostic
+        # Run Bottleneck Diagnostic and update status BEFORE SLA alert dispatch so severity reflects STALLED state
         reason, details, action = self.analyzer.diagnose_load(
             record,
             contract=contract,
@@ -90,14 +89,26 @@ class PricingLoadTracker:
         )
 
         if reason != BottleneckReason.NONE:
+            was_same_stall = record.status == LoadStatus.STALLED and record.bottleneck_reason == reason
             record.status = LoadStatus.STALLED
             record.bottleneck_reason = reason
             record.bottleneck_details = details
-            self.dispatcher.dispatch_stalled_load_alert(record, details, action)
+            if not was_same_stall:
+                self.dispatcher.dispatch_stalled_load_alert(record, details or "", action or "")
         elif (record.loaded_claims + record.failed_claims) >= record.total_claims and record.total_claims > 0:
             record.status = LoadStatus.LOADED
             record.bottleneck_reason = BottleneckReason.NONE
             record.bottleneck_details = None
+        elif record.status == LoadStatus.STALLED:
+            # Recover to OUTSTANDING once bottleneck clears prior to 100% completion
+            record.status = LoadStatus.OUTSTANDING
+            record.bottleneck_reason = BottleneckReason.NONE
+            record.bottleneck_details = None
+
+        # Check SLA breach after status transition so stalled loads get CRITICAL severity
+        if record.elapsed_seconds > record.target_sla_seconds and not record.is_sla_breached:
+            record.is_sla_breached = True
+            self.dispatcher.dispatch_sla_breach_alert(record)
 
         record.estimated_completion_time = self.analyzer.calculate_eta(record)
         return record
@@ -114,12 +125,14 @@ class PricingLoadTracker:
         if not record:
             raise ValueError(f"Pricing load '{load_id}' not found.")
 
+        was_same_stall = record.status == LoadStatus.STALLED and record.bottleneck_reason == reason
         record.status = LoadStatus.STALLED
         record.bottleneck_reason = reason
         record.bottleneck_details = details
         record.updated_at = datetime.now(timezone.utc).isoformat()
         record.estimated_completion_time = "STALLED"
-        self.dispatcher.dispatch_stalled_load_alert(record, details, action_required)
+        if not was_same_stall:
+            self.dispatcher.dispatch_stalled_load_alert(record, details, action_required)
         return record
 
     def mark_completed(self, load_id: str) -> PricingLoadRecord:
@@ -129,7 +142,7 @@ class PricingLoadTracker:
             raise ValueError(f"Pricing load '{load_id}' not found.")
 
         record.status = LoadStatus.LOADED
-        record.loaded_claims = record.total_claims - record.failed_claims
+        record.loaded_claims = max(0, record.total_claims - record.failed_claims)
         record.bottleneck_reason = BottleneckReason.NONE
         record.bottleneck_details = None
         record.updated_at = datetime.now(timezone.utc).isoformat()

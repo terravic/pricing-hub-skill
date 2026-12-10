@@ -47,9 +47,10 @@ class PricingLoadRecord:
 
     @property
     def completion_percentage(self) -> float:
-        if self.total_claims == 0:
-            return 100.0
-        return round(((self.loaded_claims + self.failed_claims) / self.total_claims) * 100.0, 1)
+        if self.total_claims <= 0:
+            return 100.0 if self.status == LoadStatus.LOADED else 0.0
+        pct = round(((self.loaded_claims + self.failed_claims) / self.total_claims) * 100.0, 1)
+        return min(100.0, max(0.0, pct))
 
     def to_dict(self) -> Dict[str, Any]:
         return {

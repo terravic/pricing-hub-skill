@@ -245,11 +245,11 @@ def create_contracts():
         },
     }
 
-    with open(os.path.join(contracts_dir, "commercial_provider_contract.json"), "w") as f:
+    with open(os.path.join(contracts_dir, "commercial_provider_contract.json"), "w", encoding="utf-8") as f:
         json.dump(commercial_contract, f, indent=2)
-    with open(os.path.join(contracts_dir, "medicare_advantage_contract.json"), "w") as f:
+    with open(os.path.join(contracts_dir, "medicare_advantage_contract.json"), "w", encoding="utf-8") as f:
         json.dump(medicare_contract, f, indent=2)
-    with open(os.path.join(contracts_dir, "medicaid_managed_care_contract.json"), "w") as f:
+    with open(os.path.join(contracts_dir, "medicaid_managed_care_contract.json"), "w", encoding="utf-8") as f:
         json.dump(medicaid_contract, f, indent=2)
     print("Contracts generated.")
 
@@ -349,9 +349,9 @@ def create_policies():
         },
     ]
 
-    with open(os.path.join(policies_dir, "cms_lcd_ncd_policies.json"), "w") as f:
+    with open(os.path.join(policies_dir, "cms_lcd_ncd_policies.json"), "w", encoding="utf-8") as f:
         json.dump(cms_policies, f, indent=2)
-    with open(os.path.join(policies_dir, "commercial_reimbursement_policies.json"), "w") as f:
+    with open(os.path.join(policies_dir, "commercial_reimbursement_policies.json"), "w", encoding="utf-8") as f:
         json.dump(commercial_policies, f, indent=2)
     print("Policies generated.")
 
@@ -402,7 +402,7 @@ def create_benefits():
         },
     }
 
-    with open(os.path.join(benefits_dir, "member_benefits_accumulators.json"), "w") as f:
+    with open(os.path.join(benefits_dir, "member_benefits_accumulators.json"), "w", encoding="utf-8") as f:
         json.dump(member_benefits, f, indent=2)
     print("Benefits generated.")
 
@@ -503,13 +503,13 @@ def create_mapping_matrix():
     ]
 
     csv_path = os.path.join(matrix_dir, "rule_to_policy_matrix.csv")
-    with open(csv_path, "w", newline="") as f:
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
     json_path = os.path.join(matrix_dir, "rule_to_policy_matrix.json")
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=2)
     print("Mapping matrix generated.")
 
@@ -566,7 +566,7 @@ def create_claim_dispositions():
         },
     ]
 
-    with open(os.path.join(disp_dir, "disposition_test_cases.json"), "w") as f:
+    with open(os.path.join(disp_dir, "disposition_test_cases.json"), "w", encoding="utf-8") as f:
         json.dump(dispositions, f, indent=2)
     print("Claim line dispositions generated.")
 
@@ -638,7 +638,7 @@ def create_integration_tests():
         },
     ]
 
-    with open(os.path.join(integ_dir, "cog_integration_matrix.json"), "w") as f:
+    with open(os.path.join(integ_dir, "cog_integration_matrix.json"), "w", encoding="utf-8") as f:
         json.dump(cog_fixtures, f, indent=2)
     print("Integration test fixtures generated.")
 
@@ -1250,17 +1250,17 @@ def create_golden_dataset():
         },
     }
 
-    with open(os.path.join(golden_dir, "golden_dataset_manifest.json"), "w") as f:
+    with open(os.path.join(golden_dir, "golden_dataset_manifest.json"), "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
     prof_claims = [c for c in claims if c["claim_type"] == "PROFESSIONAL"]
     fac_claims = [c for c in claims if c["claim_type"] == "FACILITY"]
 
-    with open(os.path.join(golden_dir, "golden_claims_professional.json"), "w") as f:
+    with open(os.path.join(golden_dir, "golden_claims_professional.json"), "w", encoding="utf-8") as f:
         json.dump(prof_claims, f, indent=2)
-    with open(os.path.join(golden_dir, "golden_claims_facility.json"), "w") as f:
+    with open(os.path.join(golden_dir, "golden_claims_facility.json"), "w", encoding="utf-8") as f:
         json.dump(fac_claims, f, indent=2)
-    with open(os.path.join(golden_dir, "golden_claims_all.json"), "w") as f:
+    with open(os.path.join(golden_dir, "golden_claims_all.json"), "w", encoding="utf-8") as f:
         json.dump(claims, f, indent=2)
 
     print(f"Golden dataset created: {len(claims)} claims generated.")

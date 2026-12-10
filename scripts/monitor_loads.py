@@ -16,7 +16,8 @@ def main():
     print("        PRICING HUB: REAL-TIME PRICING LOAD MONITOR             ")
     print("=================================================================\n")
 
-    tracker = PricingLoadTracker(target_sla_seconds=7200)
+    # Uses target_sla_seconds and diagnostic thresholds from configs/pricing_hub_config.yaml
+    tracker = PricingLoadTracker()
 
     # Simulate 5 concurrent migration loads
     print("[*] Initializing Pricing Pipeline Loads...")

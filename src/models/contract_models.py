@@ -98,6 +98,11 @@ class ContractRateCard:
                 for r in self.percent_of_charges_rules
             ],
             "per_diem_rates": self.per_diem_rates,
+            "mppr_rule": {
+                "primary_percentage": self.mppr_rule.primary_percentage,
+                "secondary_percentage": self.mppr_rule.secondary_percentage,
+                "tertiary_percentage": self.mppr_rule.tertiary_percentage,
+            },
             "contract_clauses": self.contract_clauses,
         }
 
@@ -111,6 +116,9 @@ class ContractRateCard:
         for r in data.get("percent_of_charges_rules", []):
             poc_rules.append(PercentOfChargesRule(**r))
 
+        mppr_data = data.get("mppr_rule")
+        mppr_rule = MPPRRule(**mppr_data) if isinstance(mppr_data, dict) else MPPRRule()
+
         return cls(
             contract_id=data["contract_id"],
             contract_name=data["contract_name"],
@@ -122,5 +130,6 @@ class ContractRateCard:
             drg_rules=drg_rules,
             percent_of_charges_rules=poc_rules,
             per_diem_rates=data.get("per_diem_rates", {}),
+            mppr_rule=mppr_rule,
             contract_clauses=data.get("contract_clauses", {}),
         )

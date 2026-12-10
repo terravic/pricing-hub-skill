@@ -1,5 +1,7 @@
 """Tests for Inter-Cog Pipeline Interactions and Handshakes."""
 
+import json
+from pathlib import Path
 import pytest
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
@@ -10,15 +12,16 @@ from src.cogs.pricing_cog import PricingEngineCog
 
 
 @pytest.fixture
-def cog_pipeline():
+def cog_pipeline(repo_root: Path):
     cp = ContractParser()
-    cp.load_directory("data/contracts")
+    cp.load_directory(str(repo_root / "data" / "contracts"))
 
     pp = PolicyParser()
-    pp.load_directory("data/policies")
+    pp.load_directory(str(repo_root / "data" / "policies"))
 
-    mem_cog = MemberPickCog("data/benefits/member_benefits_accumulators.json")
-    ben_cog = BenefitAccumulatorCog("data/benefits/member_benefits_accumulators.json")
+    benefits_path = str(repo_root / "data" / "benefits" / "member_benefits_accumulators.json")
+    mem_cog = MemberPickCog(benefits_path)
+    ben_cog = BenefitAccumulatorCog(benefits_path)
     ctr_cog = ContractPickCog(cp)
     pri_cog = PricingEngineCog(cp, pp)
 
@@ -36,23 +39,20 @@ def test_cog_handshake_commercial_arthroscopy(cog_pipeline):
     ctr_cog = cog_pipeline["contract_cog"]
     pri_cog = cog_pipeline["pricing_cog"]
 
-    # 1. Member Cog
     m_ctx = mem_cog.resolve_member("MEM-COMM-001")
     assert m_ctx is not None
     assert m_ctx["line_of_business"] == "COMMERCIAL"
 
-    # 2. Benefit Cog
     b_ctx = ben_cog.evaluate_benefits("MEM-COMM-001")
     assert b_ctx is not None
     assert b_ctx["deductible_remaining"] == 500.00
     assert b_ctx["in_network_tier"] == "TIER_1"
 
-    # 3. Contract Cog
-    c_ctx = ctr_cog.resolve_contract("1982730192", m_ctx["line_of_business"])
+    c_ctx = ctr_cog.resolve_contract("1982730192", m_ctx["line_of_business"], service_type="PROFESSIONAL")
     assert c_ctx is not None
     assert c_ctx["resolved_contract_id"] == "CTR-COMM-2026"
+    assert c_ctx["pricing_methodology"] == "FEE_SCHEDULE"
 
-    # 4. Pricing Cog
     res = pri_cog.execute_pricing(
         claim_id="COG-TEST-001",
         member_context=m_ctx,
@@ -62,6 +62,10 @@ def test_cog_handshake_commercial_arthroscopy(cog_pipeline):
     )
     assert res["calculated_allowable"] == 1250.00
     assert res["overall_disposition"] == "PAID"
+    # benefit_context applied: $500 deductible + 20% of remaining $750 ($150) = $650 member resp
+    assert res["member_responsibility"] == 650.00
+    assert res["plan_paid_amount"] == 600.00
+    assert res["benefit_tier"] == "TIER_1"
     assert len(res["contract_citations"]) >= 1
 
 
@@ -71,21 +75,18 @@ def test_cog_handshake_medicare_drg(cog_pipeline):
     ctr_cog = cog_pipeline["contract_cog"]
     pri_cog = cog_pipeline["pricing_cog"]
 
-    # 1. Member Cog
     m_ctx = mem_cog.resolve_member("MEM-MED-042")
     assert m_ctx is not None
     assert m_ctx["line_of_business"] == "MEDICARE"
 
-    # 2. Benefit Cog
     b_ctx = ben_cog.evaluate_benefits("MEM-MED-042")
     assert b_ctx["deductible_remaining"] == 0.00
 
-    # 3. Contract Cog
-    c_ctx = ctr_cog.resolve_contract("1649201948", m_ctx["line_of_business"])
+    c_ctx = ctr_cog.resolve_contract("1649201948", m_ctx["line_of_business"], drg_code="470")
     assert c_ctx is not None
     assert c_ctx["resolved_contract_id"] == "CTR-MED-ADV-2026"
+    assert c_ctx["pricing_methodology"] == "DRG_CASE_RATE"
 
-    # 4. Pricing Cog
     res = pri_cog.execute_pricing(
         claim_id="COG-TEST-002",
         member_context=m_ctx,
@@ -93,5 +94,51 @@ def test_cog_handshake_medicare_drg(cog_pipeline):
         contract_context=c_ctx,
         line_data={"drg_code": "470", "billed_amount": 25000.00},
     )
-    assert res["calculated_allowable"] == 14040.00  # 7200 * 1.95
+    assert res["calculated_allowable"] == 14040.00
     assert res["overall_disposition"] == "PAID"
+
+
+def test_all_five_cog_integration_fixtures(cog_pipeline, repo_root: Path):
+    """Validates COG-INT-001 through COG-INT-005 end-to-end against fixture expectations."""
+    fixture_path = repo_root / "data" / "integration_tests" / "cog_integration_test_file.json"
+    with open(fixture_path, "r", encoding="utf-8") as f:
+        cases = json.load(f)
+    assert len(cases) == 5
+
+    for tc in cases:
+        m_ctx = cog_pipeline["member_cog"].resolve_member(tc["member_id"])
+        assert m_ctx is not None
+        assert m_ctx["line_of_business"] == tc["expected_lob"]
+
+        b_ctx = cog_pipeline["benefit_cog"].evaluate_benefits(tc["member_id"])
+        assert b_ctx is not None
+        assert b_ctx["deductible_remaining"] == tc["deductible_remaining"]
+
+        c_ctx = cog_pipeline["contract_cog"].resolve_contract(
+            tc["provider_id"],
+            m_ctx["line_of_business"],
+            service_type=tc["service_type"],
+            drg_code=tc["drg_code"] or None,
+            revenue_code=tc["revenue_code"] or None,
+        )
+        assert c_ctx is not None
+        assert c_ctx["resolved_contract_id"] == tc["resolved_contract_id"]
+
+        res = cog_pipeline["pricing_cog"].execute_pricing(
+            claim_id=tc["test_case_id"],
+            member_context=m_ctx,
+            benefit_context=b_ctx,
+            contract_context=c_ctx,
+            line_data=tc,
+        )
+        assert res["calculated_allowable"] == tc["expected_allowable"], tc["test_case_id"]
+        assert res["overall_disposition"] == tc["expected_disposition"], tc["test_case_id"]
+        assert res["pricing_methodology"] == tc["pricing_methodology"], tc["test_case_id"]
+
+
+def test_member_and_benefit_cogs_fail_closed_on_missing_file(tmp_path: Path):
+    missing = str(tmp_path / "does_not_exist.json")
+    with pytest.raises(FileNotFoundError):
+        MemberPickCog(missing)
+    with pytest.raises(FileNotFoundError):
+        BenefitAccumulatorCog(missing)

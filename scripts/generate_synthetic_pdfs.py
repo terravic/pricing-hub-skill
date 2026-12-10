@@ -283,7 +283,7 @@ def generate_x12_edi_samples():
         "GE*1*1~\n"
         "IEA*1*000000001~"
     )
-    with open(os.path.join(x12_dir, "sample_837p_professional.x12"), "w") as f:
+    with open(os.path.join(x12_dir, "sample_837p_professional.x12"), "w", encoding="utf-8") as f:
         f.write(edi_837p)
 
     # 2. 837I Facility Inpatient Claim Sample (X12 EDI)
@@ -308,7 +308,7 @@ def generate_x12_edi_samples():
         "GE*1*2~\n"
         "IEA*1*000000002~"
     )
-    with open(os.path.join(x12_dir, "sample_837i_facility.x12"), "w") as f:
+    with open(os.path.join(x12_dir, "sample_837i_facility.x12"), "w", encoding="utf-8") as f:
         f.write(edi_837i)
 
     # 3. 837D Dental Excluded Claim Sample (X12 EDI)
@@ -324,7 +324,7 @@ def generate_x12_edi_samples():
         "GE*1*3~\n"
         "IEA*1*000000003~"
     )
-    with open(os.path.join(x12_dir, "sample_837d_dental_excluded.x12"), "w") as f:
+    with open(os.path.join(x12_dir, "sample_837d_dental_excluded.x12"), "w", encoding="utf-8") as f:
         f.write(edi_837d)
 
     # 4. JSON output structure mimicking x12-to-json-parser skill
@@ -355,7 +355,7 @@ def generate_x12_edi_samples():
             }
         ],
     }
-    with open(os.path.join(x12_dir, "sample_parsed_x12_loops.json"), "w") as f:
+    with open(os.path.join(x12_dir, "sample_parsed_x12_loops.json"), "w", encoding="utf-8") as f:
         json.dump(parsed_x12, f, indent=2)
 
     print("X12 EDI and parsed loop samples generated.")
@@ -474,13 +474,13 @@ def generate_combined_integration_test_file():
     ]
 
     csv_path = os.path.join(integ_dir, "cog_integration_test_file.csv")
-    with open(csv_path, "w", newline="") as f:
+    with open(csv_path, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
     json_path = os.path.join(integ_dir, "cog_integration_test_file.json")
-    with open(json_path, "w") as f:
+    with open(json_path, "w", encoding="utf-8") as f:
         json.dump(rows, f, indent=2)
 
     print("Combined integration test file (CSV & JSON) generated.")

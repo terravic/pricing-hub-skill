@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .eggs/
+.pytest_cache/
 build/
 dist/
 .venv/
@@ -15,7 +16,7 @@ env/
 .ipynb_checkpoints/
 *.ipynb_checkpoints
 
-# --- Node / A2UI tooling ---
+# --- Node ---
 node_modules/
 npm-debug.log*
 yarn-error.log*
@@ -33,8 +34,10 @@ yarn-error.log*
 *.tfstate.*
 *.tfvars
 
-# --- Data (keep out of git; use BigQuery / GCS) ---
+# --- Data ---
 *.csv
+!data/integration_tests/cog_integration_test_file.csv
+!data/mapping_matrix/rule_to_policy_matrix.csv
 *.parquet
 *.avro
 
@@ -47,20 +50,8 @@ Thumbs.db
 .vscode/
 *.swp
 
-CLAUDE.md
-.claude/
-
-.refs/
-
-.adk/
-
 # --- Local / Personal Notes ---
 TODO*.md
 *.local.md
-
 notes/
-
-# Per-component build backlogs — dev working docs, deliberately unshared. The committed
-# per-component README carries what a reader needs; BUILD-NOTES carries what is still owed.
-BUILD-NOTES.md
 

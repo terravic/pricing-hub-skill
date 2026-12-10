@@ -192,12 +192,15 @@ claim_loader = X12ClaimLoader()
 claims, rejected, _ = claim_loader.load_claims_file("data/claims_x12/sample_837p_professional.x12")
 
 # 3. Adjudicate claim and generate auditable pricing
-router = PricingRouter(contract_parser, policy_parser)
-priced_claim = router.price_claim(claims[0])
+contract = contract_parser.get_contract_for_provider(
+    claims[0].billing_provider_npi, lob=claims[0].line_of_business
+)
+router = PricingRouter()
+priced_claim = router.price_claim(claims[0], contract, list(policy_parser.policies.values()))
 
 print(f"Claim ID: {priced_claim.claim_id}")
-print(f"Total Billed: ${priced_claim.total_billed_amount:,.2f}")
-print(f"Total Allowable: ${priced_claim.total_allowable_amount:,.2f}")
+print(f"Total Billed: ${priced_claim.total_billed:,.2f}")
+print(f"Total Allowable: ${priced_claim.total_allowable:,.2f}")
 print(f"Disposition: {priced_claim.overall_disposition.value}")
 ```
 
@@ -264,13 +267,15 @@ pricing-hub-skill/
 │   ├── launch_ui.py                  # Local HTTP server runner for process inspector dashboard
 │   ├── generate_fixtures.py          # Synthetic dataset and golden claim generator
 │   └── generate_synthetic_pdfs.py    # Generates contract, policy, and SBC PDFs + X12 EDI samples
-└── tests/                            # 23-test pytest suite
+└── tests/                            # Pytest unit, integration, UI/CLI, and golden parity suite
+    ├── conftest.py
     ├── test_ingestion.py
     ├── test_pricing_engine.py
     ├── test_verification.py
     ├── test_monitoring.py
     ├── test_golden_dataset.py
-    └── test_cog_integration.py
+    ├── test_cog_integration.py
+    └── test_ui_and_cli.py
 ```
 
 ---
@@ -319,7 +324,7 @@ python3 scripts/monitor_loads.py
 ```bash
 pytest -v
 ```
-*23/23 tests passing in < 0.35s.*
+*Full unit, integration, UI/CLI, and 100-claim golden parity test suite passing in < 1s.*
 
 ---
 

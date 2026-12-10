@@ -16,7 +16,8 @@ pricing_hub:
 sla_thresholds:
   outstanding_warning_seconds: 7200    # 2 hours
   stalled_sla_limit_seconds: 14400     # 4 hours
-  max_variance_tolerance: 0.0001       # 0.01% allowable discrepancy
+  allowable_tolerance_dollars: 0.01    # $0.01 absolute rounding tolerance
+  max_variance_tolerance: 0.0001       # 0.01% relative allowable discrepancy
   batch_failure_alert_rate: 0.02       # 2% failure rate triggers alert
 
 alerting:

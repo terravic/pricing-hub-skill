@@ -1,20 +1,34 @@
 #!/usr/bin/env python3
 """CLI utility to ingest contracts, rate cards, and clinical reimbursement policies."""
 
-import sys
-import os
 import argparse
+import os
+import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from src.config import resolve_data_path
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
 
 
 def main():
     parser = argparse.ArgumentParser(description="Ingest contracts and clinical policies into Pricing Hub.")
-    parser.add_argument("--contracts-dir", default="data/contracts", help="Path to contracts directory")
-    parser.add_argument("--policies-dir", default="data/policies", help="Path to policies directory")
+    parser.add_argument(
+        "--contracts-dir",
+        default=resolve_data_path("contracts"),
+        help="Path to contracts directory",
+    )
+    parser.add_argument(
+        "--policies-dir",
+        default=resolve_data_path("policies"),
+        help="Path to policies directory",
+    )
+    parser.add_argument(
+        "--dashboard-output",
+        default=None,
+        help="Optional output path for generated dashboard HTML (defaults to output/dashboard.html)",
+    )
     args = parser.parse_args()
 
     print("=================================================================")
@@ -55,13 +69,28 @@ def main():
         print(f"       Action: {p.rule_action.value} | CARC: {p.denial_carc or 'N/A'}")
         print(f"       Citation: {p.citation_text}")
 
+    if p_results["errors"]:
+        print(f"\n[!] Policy Ingestion Errors: {p_results['errors']}")
+
+    has_errors = bool(
+        c_results["errors"]
+        or p_results["errors"]
+        or c_results["failed"] > 0
+        or p_results["failed_files"] > 0
+    )
+
+    if has_errors:
+        print("\n=================================================================")
+        print("INGESTION STATUS: FAILED. Resolve errors before adjudication.")
+        print("=================================================================")
+        sys.exit(1)
+
     print("\n=================================================================")
     print("INGESTION STATUS: SUCCESSFUL. Ready for Claim Adjudication.")
     print("=================================================================")
 
-    # Automatically create / update dashboard with ingested contracts
     from src.ui.dashboard_generator import generate_dashboard, print_dashboard_banner
-    generate_dashboard(results=c_results, task_type="ingestion")
+    generate_dashboard(results=c_results, task_type="ingestion", output_path=args.dashboard_output)
     print_dashboard_banner(task_name="Contract and Policy Ingestion")
 
 

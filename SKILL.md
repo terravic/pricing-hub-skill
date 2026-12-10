@@ -142,12 +142,12 @@ pytest tests/test_cog_integration.py -v
 
 ## 4. Verification Suite
 
-Run the complete 23-test validation suite covering unit, integration, and golden parity tests:
+Run the complete validation suite covering unit, integration, UI/CLI, and golden parity tests:
 ```bash
 pytest -v
 ```
 
-All 20 tests verify:
+The test suite verifies:
 1. Ingestion of contracts and policies without loss or corruption.
 2. Immediate rejection of Dental, Vision, and Pharmacy claims.
 3. Accurate fee schedule, DRG case rate, and % of charges allowable calculations.
