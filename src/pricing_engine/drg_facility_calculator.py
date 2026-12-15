@@ -20,7 +20,7 @@ class DRGFacilityCalculator:
             return None, {"reason": f"DRG code '{drg_code}' not defined in contract rules."}
 
         rule = contract.drg_rules[drg_code]
-        res = rule.calculate_allowable(claim.total_billed_amount)
+        drg_payment = rule.calculate_allowable(claim.total_billed_amount)
 
         citation = contract.contract_clauses.get(
             "Section 4.2",
@@ -29,20 +29,22 @@ class DRGFacilityCalculator:
 
         audit = [
             f"Matched Inpatient DRG {drg_code}: {rule.description}",
-            f"Base Rate: ${rule.base_rate:,.2f} x Weight: {rule.relative_weight} = ${res['base_payment']:,.2f}",
+            f"Base Rate: ${rule.base_rate:,.2f} x Weight: {rule.relative_weight} = ${drg_payment['base_payment']:,.2f}",
         ]
-        if res["is_outlier"]:
+        if drg_payment["is_outlier"]:
+            marginal_pct = f"{rule.outlier_marginal_rate * 100:g}%"
             audit.append(
-                f"Outlier Threshold Exceeded: Billed ${claim.total_billed_amount:,.2f} > ${rule.outlier_threshold:,.2f}. Marginal 80% add-on: ${res['outlier_payment']:,.2f}"
+                f"Outlier Threshold Exceeded: Billed ${claim.total_billed_amount:,.2f} > ${rule.outlier_threshold:,.2f}. "
+                f"Marginal {marginal_pct} add-on: ${drg_payment['outlier_payment']:,.2f}"
             )
-        audit.append(f"Total DRG Allowable: ${res['total_allowable']:,.2f}")
+        audit.append(f"Total DRG Allowable: ${drg_payment['total_allowable']:,.2f}")
 
-        return res["total_allowable"], {
+        return drg_payment["total_allowable"], {
             "drg_code": drg_code,
-            "base_payment": res["base_payment"],
-            "outlier_payment": res["outlier_payment"],
-            "is_outlier": res["is_outlier"],
-            "allowable": res["total_allowable"],
+            "base_payment": drg_payment["base_payment"],
+            "outlier_payment": drg_payment["outlier_payment"],
+            "is_outlier": drg_payment["is_outlier"],
+            "allowable": drg_payment["total_allowable"],
             "contract_citations": [citation],
             "methodology": PricingMethodology.DRG_CASE_RATE,
             "audit_trail": audit,

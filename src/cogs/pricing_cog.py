@@ -1,11 +1,33 @@
 """Pricing Engine Cog & Handshake Simulator."""
 
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
 from src.pricing_engine.pricing_router import PricingRouter
 from src.models.claim_models import Claim, ClaimLine, ClaimType, LineOfBusiness
-from src.models.pricing_models import ClaimLineDisposition
+from src.models.pricing_models import ClaimLineDisposition, PricedClaim
+
+
+def _calculate_cost_share(
+    priced: PricedClaim,
+    benefit_context: Optional[Dict[str, Any]],
+) -> Tuple[float, float]:
+    """Splits a paid allowable into (member_responsibility, plan_paid_amount)."""
+    if priced.overall_disposition != ClaimLineDisposition.PAID or priced.total_allowable <= 0:
+        return 0.0, 0.0
+    if benefit_context is None:
+        return 0.0, round(priced.total_allowable, 2)
+
+    ded_rem = max(0.0, float(benefit_context.get("deductible_remaining", 0.0)))
+    coins_pct = max(0.0, float(benefit_context.get("coinsurance_percentage", 0.0)))
+    ded_applied = min(priced.total_allowable, ded_rem)
+    coins_applied = max(0.0, priced.total_allowable - ded_applied) * coins_pct
+    member_resp = round(ded_applied + coins_applied, 2)
+    oop_rem = benefit_context.get("oop_remaining")
+    if oop_rem is not None:
+        member_resp = round(min(member_resp, max(0.0, float(oop_rem))), 2)
+    plan_paid = round(max(0.0, priced.total_allowable - member_resp), 2)
+    return member_resp, plan_paid
 
 
 class PricingEngineCog:
@@ -74,36 +96,19 @@ class PricingEngineCog:
         policies = list(self.policy_parser.policies.values())
         priced = self.router.price_claim(claim, contract, policies)
 
-        # Apply member benefit cost-sharing context to adjudicated allowable
-        member_resp = 0.0
-        plan_paid = 0.0
-        benefit_tier = benefit_context.get("in_network_tier") if isinstance(benefit_context, dict) else None
-        if priced.overall_disposition == ClaimLineDisposition.PAID and priced.total_allowable > 0:
-            if isinstance(benefit_context, dict):
-                ded_rem = max(0.0, float(benefit_context.get("deductible_remaining", 0.0)))
-                coins_pct = max(0.0, float(benefit_context.get("coinsurance_percentage", 0.0)))
-                oop_rem = benefit_context.get("oop_remaining")
-
-                ded_applied = min(priced.total_allowable, ded_rem)
-                coins_applied = max(0.0, priced.total_allowable - ded_applied) * coins_pct
-                raw_resp = round(ded_applied + coins_applied, 2)
-                if oop_rem is not None:
-                    member_resp = round(min(raw_resp, max(0.0, float(oop_rem))), 2)
-                else:
-                    member_resp = raw_resp
-            plan_paid = round(max(0.0, priced.total_allowable - member_resp), 2)
-
-        first_line = priced.lines[0] if priced.lines else None
+        benefit_dict = benefit_context if isinstance(benefit_context, dict) else None
+        member_resp, plan_paid = _calculate_cost_share(priced, benefit_dict)
+        first_line = priced.lines[0]
         return {
             "claim_id": claim_id,
             "calculated_allowable": priced.total_allowable,
             "overall_disposition": priced.overall_disposition.value,
-            "pricing_methodology": first_line.pricing_methodology.value if first_line else None,
-            "denial_reason_code": first_line.denial_reason_code if first_line else None,
-            "benefit_tier": benefit_tier,
+            "pricing_methodology": first_line.pricing_methodology.value,
+            "denial_reason_code": first_line.denial_reason_code,
+            "benefit_tier": benefit_dict.get("in_network_tier") if benefit_dict is not None else None,
             "member_responsibility": member_resp,
             "plan_paid_amount": plan_paid,
-            "contract_citations": first_line.contract_citations if first_line else [],
-            "policy_citations": first_line.policy_citations if first_line else [],
-            "audit_trail": first_line.audit_trail if first_line else [],
+            "contract_citations": first_line.contract_citations,
+            "policy_citations": first_line.policy_citations,
+            "audit_trail": first_line.audit_trail,
         }

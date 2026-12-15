@@ -12,7 +12,6 @@ Produces:
 import json
 import csv
 import os
-from typing import Dict, Any, List
 
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -757,7 +756,7 @@ def create_golden_dataset():
             ],
         })
 
-    # Case 11-15: Diagnostic Split (Chest X-ray 71046 with mod 26 and TC)
+    # Case 11-15: Diagnostic Split (Chest X-ray 71046 with mod 26)
     for i in range(11, 16):
         billed = 180.00
         allowed = 35.00  # 71046-26 professional component

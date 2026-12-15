@@ -1,8 +1,8 @@
 """Domain models for Real-Time Pricing Load Monitoring, Stalled Bottleneck Tracking, and SLAs."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any
 
 
 class LoadStatus(str, Enum):

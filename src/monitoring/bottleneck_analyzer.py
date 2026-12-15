@@ -2,7 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
-from src.config import load_config
+from src.config import get_sla_threshold
 from src.models.monitoring_models import (
     BottleneckReason,
     PricingLoadRecord,
@@ -19,16 +19,11 @@ class BottleneckAnalyzer:
         batch_failure_alert_rate: Optional[float] = None,
         outstanding_warning_seconds: Optional[int] = None,
     ):
-        sla_cfg = load_config().get("sla_thresholds", {})
-        self.batch_failure_alert_rate = (
-            float(sla_cfg.get("batch_failure_alert_rate", 0.02))
-            if batch_failure_alert_rate is None
-            else float(batch_failure_alert_rate)
+        self.batch_failure_alert_rate = get_sla_threshold(
+            "batch_failure_alert_rate", 0.02, batch_failure_alert_rate
         )
-        self.outstanding_warning_seconds = (
-            int(sla_cfg.get("outstanding_warning_seconds", 7200))
-            if outstanding_warning_seconds is None
-            else int(outstanding_warning_seconds)
+        self.outstanding_warning_seconds = get_sla_threshold(
+            "outstanding_warning_seconds", 7200, outstanding_warning_seconds
         )
 
     def diagnose_load(
@@ -41,15 +36,14 @@ class BottleneckAnalyzer:
         """Diagnoses why a load is STALLED or at risk of SLA breach.
         Returns (BottleneckReason, details, remediation_action).
         """
-        # 1. Check Date Overlap
         if has_date_conflict:
+            date_window = f"{contract.effective_start} - {contract.effective_end}" if contract else " - "
             return (
                 BottleneckReason.RATE_CARD_DATE_OVERLAP,
-                f"Rate card effective dates [{contract.effective_start if contract else ''} - {contract.effective_end if contract else ''}] overlap with an existing active schedule for contract {record.contract_id}.",
+                f"Rate card effective dates [{date_window}] overlap with an existing active schedule for contract {record.contract_id}.",
                 "Resolve date window boundaries in contract metadata before re-ingesting.",
             )
 
-        # 2. Check Provider Credentialing / NPI Registration
         if not provider_registered:
             return (
                 BottleneckReason.PROVIDER_NPI_UNMAPPED,
@@ -57,7 +51,6 @@ class BottleneckAnalyzer:
                 "Map provider NPIs to active billing entity in Provider Master Index.",
             )
 
-        # 3. Check Fee Schedule / Rate Completeness (including per diem rates)
         if (
             contract
             and not contract.fee_schedule
@@ -71,7 +64,6 @@ class BottleneckAnalyzer:
                 "Upload completed Exhibit A fee schedule file or DRG base rate schedule.",
             )
 
-        # 4. Check Validation Variance Breach
         if record.total_claims > 0 and (record.failed_claims / record.total_claims) > self.batch_failure_alert_rate:
             fail_pct = round((record.failed_claims / record.total_claims) * 100.0, 2)
             threshold_pct = round(self.batch_failure_alert_rate * 100.0, 2)
@@ -81,7 +73,6 @@ class BottleneckAnalyzer:
                 "Review discrepancy report, verify modifier rules (-25, -51), and update rate card parameters.",
             )
 
-        # 5. Check Processing Dependency Timeout
         if record.status == LoadStatus.OUTSTANDING and record.elapsed_seconds > self.outstanding_warning_seconds:
             limit_mins = self.outstanding_warning_seconds // 60
             return (
@@ -96,7 +87,7 @@ class BottleneckAnalyzer:
         self,
         record: PricingLoadRecord,
         throughput_claims_per_sec: float = 250.0,
-    ) -> Optional[str]:
+    ) -> str:
         """Calculates Estimated Completion Time (ETA) for a load."""
         if record.status == LoadStatus.LOADED:
             return "COMPLETED"

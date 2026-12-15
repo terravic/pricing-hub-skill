@@ -8,8 +8,25 @@ import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from src.config import resolve_data_path
+from src.ui.dashboard_generator import generate_dashboard, print_dashboard_banner
 from src.verification.validation_runner import ValidationRunner
-from src.verification.audit_log_generator import AuditLogGenerator
+
+
+def _print_sample_audit(runner: ValidationRunner) -> None:
+    print("\n=================================================================")
+    print("          SAMPLE AUDIT TRAIL (CHAIN OF THOUGHT CITATION)         ")
+    print("=================================================================\n")
+    if runner.last_sample_result is None:
+        return
+    claim, priced = runner.last_sample_result
+    if priced is None:
+        print(
+            f"[!] Sample audit skipped: no contracted rate card found for NPI "
+            f"'{claim.billing_provider_npi}' under LOB '{claim.line_of_business.value}'."
+        )
+        return
+    doc = runner.audit_gen.generate_claim_audit_trail(claim, priced)
+    print(runner.audit_gen.format_markdown_report(doc))
 
 
 def main():
@@ -85,8 +102,11 @@ def main():
     has_failures = bool(results["discrepancies"] or results["failed_claims"] > 0 or results["load_errors"])
     if has_failures:
         print(f"\n[!] Discrepancies / Failures Detected: {len(results['discrepancies'])} discrepancy(ies), {results['failed_claims']} failed claim(s)")
-        for idx, d in enumerate(results["discrepancies"], 1):
-            print(f"    {idx}. Claim {d['claim_id']} Line {d['line_number']} [{d['discrepancy_type']}]: {d['root_cause']}")
+        for idx, discrepancy in enumerate(results["discrepancies"], 1):
+            print(
+                f"    {idx}. Claim {discrepancy['claim_id']} Line {discrepancy['line_number']} "
+                f"[{discrepancy['discrepancy_type']}]: {discrepancy['root_cause']}"
+            )
         for err in results["load_errors"]:
             print(f"    [Load Error] {err}")
     elif results["ground_truth_checked_claims"] == 0:
@@ -97,36 +117,13 @@ def main():
     else:
         print("\n[+] SUCCESS: ZERO DISCREPANCIES DETECTED. 100% GROUND TRUTH PARITY ACHIEVED.")
 
-    # Print a sample Chain-of-Thought audit report
     if args.sample_audit:
-        print("\n=================================================================")
-        print("          SAMPLE AUDIT TRAIL (CHAIN OF THOUGHT CITATION)         ")
-        print("=================================================================\n")
-        loaded_claims, _, _ = runner.claim_loader.load_claims_file(args.claims_file)
-        if loaded_claims:
-            claim = loaded_claims[5] if len(loaded_claims) > 5 else loaded_claims[0]
-            contract = runner.contract_parser.get_contract_for_provider(
-                claim.billing_provider_npi,
-                lob=claim.line_of_business,
-            )
-            if contract is not None:
-                policies = list(runner.policy_parser.policies.values())
-                priced = runner.router.price_claim(claim, contract, policies)
-
-                audit_gen = AuditLogGenerator()
-                doc = audit_gen.generate_claim_audit_trail(claim, priced)
-                print(audit_gen.format_markdown_report(doc))
-            else:
-                print(
-                    f"[!] Sample audit skipped: no contracted rate card found for NPI "
-                    f"'{claim.billing_provider_npi}' under LOB '{claim.line_of_business.value}'."
-                )
+        _print_sample_audit(runner)
 
     print("\n=================================================================")
     print("VERIFICATION COMPLETED.")
     print("=================================================================")
 
-    from src.ui.dashboard_generator import generate_dashboard, print_dashboard_banner
     generate_dashboard(
         results=results,
         task_type="verification",

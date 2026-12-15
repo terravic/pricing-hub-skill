@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Lightweight local runner for the Pricing Hub Interactive Dashboard UI."""
 
+import errno
 import functools
 import http.server
 import os
-import socket
 import sys
 import urllib.parse
 import webbrowser
@@ -40,17 +40,9 @@ class RestrictedDashboardHandler(http.server.SimpleHTTPRequestHandler):
             super().do_HEAD()
 
 
-def find_free_port(start_port: int, host: str = "127.0.0.1") -> int:
-    """Finds an available TCP port by binding directly (avoids connect_ex false positives)."""
-    for port in range(start_port, 65535):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind((host, port))
-                return port
-            except OSError:
-                continue
-    raise RuntimeError(f"No free port available starting from {start_port}")
+_ADDR_IN_USE_ERRNOS = frozenset(
+    code for code in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)) if code is not None
+)
 
 
 def create_dashboard_server(
@@ -64,8 +56,9 @@ def create_dashboard_server(
         try:
             server = http.server.ThreadingHTTPServer((host, port), handler)
             return server, port
-        except OSError:
-            continue
+        except OSError as exc:
+            if exc.errno not in _ADDR_IN_USE_ERRNOS:
+                raise
     raise RuntimeError(f"Unable to bind dashboard server starting from port {start_port}")
 
 
@@ -74,10 +67,6 @@ def main():
     if not os.path.exists(dashboard_path):
         from src.ui.dashboard_generator import generate_dashboard
         generate_dashboard(task_type="general")
-
-    if not os.path.exists(dashboard_path):
-        print(f"Error: Dashboard file not found at {dashboard_path}")
-        sys.exit(1)
 
     httpd, port = create_dashboard_server(serve_dir=SERVE_DIR, start_port=PORT)
     url = f"http://127.0.0.1:{port}/dashboard.html"
@@ -93,7 +82,7 @@ def main():
         try:
             webbrowser.open(url)
         except Exception:
-            pass
+            pass  # Non-fatal in headless environments without a browser.
 
     with httpd:
         try:

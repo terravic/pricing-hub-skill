@@ -1,6 +1,6 @@
 """Fee Schedule / RBRVS Rate Calculator."""
 
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Dict, Any, Optional, Tuple
 from src.models.claim_models import ClaimLine
 from src.models.contract_models import ContractRateCard, PricingMethodology
 
@@ -29,24 +29,22 @@ class FeeScheduleCalculator:
             target_key = f"{proc_code}-TC"
             split_applied = "TC - Technical Component"
 
-        if target_key in contract.fee_schedule:
-            base_rate = contract.fee_schedule[target_key]
-            allowable = round(base_rate * line.units, 2)
+        if target_key not in contract.fee_schedule:
+            return None, {"reason": f"Procedure {proc_code} not found in fee schedule"}
 
-            citations = []
-            if split_applied:
-                citations.append(contract.contract_clauses.get("Section 6.4", "Section 6.4 - Diagnostic Splitting"))
-            else:
-                citations.append(contract.contract_clauses.get("Section 3.1", "Section 3.1 - Standard Physician Fee Schedule"))
-
-            return allowable, {
-                "matched_key": target_key,
-                "base_rate": base_rate,
-                "units": line.units,
-                "allowable": allowable,
-                "split_applied": split_applied,
-                "contract_citations": citations,
-                "methodology": PricingMethodology.FEE_SCHEDULE,
-            }
-
-        return None, {"reason": f"Procedure {proc_code} not found in fee schedule"}
+        base_rate = contract.fee_schedule[target_key]
+        allowable = round(base_rate * line.units, 2)
+        citation = (
+            contract.contract_clauses.get("Section 6.4", "Section 6.4 - Diagnostic Splitting")
+            if split_applied
+            else contract.contract_clauses.get("Section 3.1", "Section 3.1 - Standard Physician Fee Schedule")
+        )
+        return allowable, {
+            "matched_key": target_key,
+            "base_rate": base_rate,
+            "units": line.units,
+            "allowable": allowable,
+            "split_applied": split_applied,
+            "contract_citations": [citation],
+            "methodology": PricingMethodology.FEE_SCHEDULE,
+        }

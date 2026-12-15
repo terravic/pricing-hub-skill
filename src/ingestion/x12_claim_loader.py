@@ -1,14 +1,29 @@
 """Claim Ingestion Loader with X12 Interoperability and Scope Enforcement Gate."""
 
+from dataclasses import dataclass, field
 import json
 import os
-from typing import Dict, List, Any, Tuple, Optional
+from typing import Dict, Iterable, Iterator, List, Any, Tuple, Optional
 from src.models.claim_models import (
     Claim,
     ClaimLine,
     ClaimType,
     LineOfBusiness,
     validate_claim_scope,
+)
+
+_X12_VERSION_TO_CLAIM_TYPE: Tuple[Tuple[str, ClaimType], ...] = (
+    ("X223", ClaimType.FACILITY),
+    ("X224", ClaimType.DENTAL),
+    ("X222", ClaimType.PROFESSIONAL),
+)
+
+_CLAIM_TYPE_PATTERNS: Tuple[Tuple[Tuple[str, ...], ClaimType], ...] = (
+    (("FACILITY", "837I"), ClaimType.FACILITY),
+    (("PROFESSIONAL", "837P"), ClaimType.PROFESSIONAL),
+    (("DENTAL", "837D"), ClaimType.DENTAL),
+    (("PHARMACY", "NCPDP"), ClaimType.PHARMACY),
+    (("VISION",), ClaimType.VISION),
 )
 
 
@@ -32,6 +47,156 @@ def _infer_lob_from_text(text: str) -> Optional[LineOfBusiness]:
     return None
 
 
+def _claim_type_from_version(version_text: str) -> Optional[ClaimType]:
+    for token, claim_type in _X12_VERSION_TO_CLAIM_TYPE:
+        if token in version_text:
+            return claim_type
+    return None
+
+
+def _part(parts: List[str], idx: int, default: str = "") -> str:
+    return parts[idx] if len(parts) > idx else default
+
+
+def _float_part(parts: List[str], idx: int, default: float = 0.0) -> float:
+    return float(parts[idx]) if len(parts) > idx and parts[idx] else default
+
+
+def _iter_x12_file_segments(file_path: str, chunk_size: int = 65536) -> Iterator[str]:
+    """Streams X12 segments from disk in O(n) time without loading multi-copy buffers into RAM."""
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+        seg_delim: Optional[str] = None
+        pending: List[str] = []
+        while (chunk := f.read(chunk_size)):
+            pending.append(chunk)
+            if seg_delim is None:
+                if "~" in chunk:
+                    seg_delim = "~"
+                elif "\n" in chunk:
+                    seg_delim = "\n"
+                else:
+                    continue
+            elif seg_delim not in chunk:
+                continue
+            parts = "".join(pending).split(seg_delim)
+            tail = parts.pop()
+            pending = [tail] if tail else []
+            for seg in parts:
+                stripped = seg.strip()
+                if stripped:
+                    yield stripped
+        tail = "".join(pending).strip()
+        if tail:
+            yield tail
+
+
+@dataclass
+class _RawClaimState:
+    in_claim: bool = False
+    claim_id: str = "CLM-X12-RAW"
+    claim_type_override: Optional[ClaimType] = None
+    principal_diag: str = "R05.9"
+    secondary_diags: List[str] = field(default_factory=list)
+    drg_code: Optional[str] = None
+    total_billed: float = 0.0
+    admission_date: Optional[str] = None
+    discharge_date: Optional[str] = None
+    claim_service_date: str = "2026-01-15"
+    lines: List[ClaimLine] = field(default_factory=list)
+
+    def to_claim(
+        self,
+        claim_type: ClaimType,
+        lob: LineOfBusiness,
+        member_id: str,
+        billing_npi: str,
+        rendering_npi: str,
+        filing_date: str,
+    ) -> Claim:
+        return Claim(
+            claim_id=self.claim_id,
+            claim_type=self.claim_type_override or claim_type,
+            line_of_business=lob,
+            member_id=member_id,
+            billing_provider_npi=billing_npi,
+            rendering_provider_npi=rendering_npi,
+            principal_diagnosis=self.principal_diag,
+            secondary_diagnoses=self.secondary_diags,
+            lines=self.lines,
+            total_billed_amount=self.total_billed,
+            admission_date=self.admission_date,
+            discharge_date=self.discharge_date,
+            filing_date=filing_date,
+            metadata={"drg_code": self.drg_code} if self.drg_code else {},
+        )
+
+    def apply_hi(self, elements: List[str]) -> None:
+        for diag_elem in elements:
+            if ":" not in diag_elem:
+                continue
+            qual, code = diag_elem.split(":", 1)
+            qual = qual.upper()
+            if qual in ("BK", "ABK"):  # Principal diagnosis (ICD-9 / ICD-10)
+                self.principal_diag = code
+            elif qual in ("BF", "ABF"):  # Secondary diagnosis
+                self.secondary_diags.append(code)
+            elif qual == "DR":  # Diagnosis Related Group (DRG)
+                self.drg_code = code
+
+    def apply_dtp(self, parts: List[str]) -> None:
+        if len(parts) <= 3 or not parts[3]:
+            return
+        parsed_dt = _format_x12_date(parts[3])
+        if not parsed_dt:
+            return
+        qual = parts[1]
+        if qual == "472":  # Service date (line-level if a service line is open, else claim-level)
+            if self.lines:
+                self.lines[-1].service_date = parsed_dt
+            else:
+                self.claim_service_date = parsed_dt
+        elif qual == "435":  # Admission date
+            self.admission_date = parsed_dt
+            self.claim_service_date = parsed_dt
+        elif qual == "096":  # Discharge date
+            self.discharge_date = parsed_dt
+
+    def append_service_line(self, tag: str, parts: List[str]) -> None:
+        self.in_claim = True
+        line_num = len(self.lines) + 1
+        if tag == "SV1":
+            comp = _part(parts, 1).split(":")
+            self.lines.append(ClaimLine(
+                line_number=line_num,
+                procedure_code=_part(comp, 1, "99214"),
+                billed_amount=_float_part(parts, 2),
+                units=_float_part(parts, 4, 1.0),
+                modifiers=[m for m in comp[2:] if m],
+                service_date=self.claim_service_date,
+            ))
+        elif tag == "SV2":
+            comp = _part(parts, 2).split(":")
+            self.lines.append(ClaimLine(
+                line_number=line_num,
+                procedure_code=_part(comp, 1, "0001"),
+                billed_amount=_float_part(parts, 3),
+                units=_float_part(parts, 5, 1.0),
+                revenue_code=_part(parts, 1, "0110"),
+                drg_code=self.drg_code,
+                service_date=self.claim_service_date,
+            ))
+        elif tag == "SV3":
+            self.claim_type_override = ClaimType.DENTAL
+            comp = _part(parts, 1).split(":")
+            self.lines.append(ClaimLine(
+                line_number=line_num,
+                procedure_code=_part(comp, 1, "D0120"),
+                billed_amount=_float_part(parts, 2),
+                units=1.0,
+                service_date=self.claim_service_date,
+            ))
+
+
 class X12ClaimLoader:
     """Loads claims from direct JSON or from x12-to-json-parser output structures,
     enforcing scope constraints (Commercial, Medicare, Medicaid / Professional & Facility).
@@ -49,6 +214,13 @@ class X12ClaimLoader:
             "rejection_reason": reason,
         })
 
+    def _validate_and_track_scope(self, claim: Claim) -> Tuple[Optional[Claim], Optional[str]]:
+        is_valid, reason = validate_claim_scope(claim)
+        if not is_valid:
+            self._record_scope_rejection(claim, reason or "Out of scope")
+            return None, reason
+        return claim, None
+
     def load_claim_from_dict(self, data: Dict[str, Any]) -> Tuple[Optional[Claim], Optional[str]]:
         """Parses a dictionary into a Claim object and runs scope validation."""
         if not isinstance(data, dict):
@@ -59,12 +231,7 @@ class X12ClaimLoader:
         else:
             claim = Claim.from_dict(data)
 
-        is_valid, reason = validate_claim_scope(claim)
-        if not is_valid:
-            self._record_scope_rejection(claim, reason or "Out of scope")
-            return None, reason
-
-        return claim, None
+        return self._validate_and_track_scope(claim)
 
     def load_claims_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
         """Loads a claims JSON or raw X12 file containing one or more claims.
@@ -79,19 +246,12 @@ class X12ClaimLoader:
 
         if file_path.lower().endswith((".x12", ".edi")):
             try:
-                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-                    raw_text = f.read()
-                raw_claims = self._parse_raw_x12_text(raw_text)
-                for c in raw_claims:
-                    is_valid, reason = validate_claim_scope(c)
-                    if is_valid:
-                        valid_claims.append(c)
+                for claim in self._iter_raw_x12_claims(_iter_x12_file_segments(file_path)):
+                    accepted, reason = self._validate_and_track_scope(claim)
+                    if accepted is not None:
+                        valid_claims.append(accepted)
                     else:
-                        self._record_scope_rejection(c, reason or "Out of scope")
-                        rejected.append({
-                            "claim_id": c.claim_id,
-                            "reason": reason,
-                        })
+                        rejected.append({"claim_id": claim.claim_id, "reason": reason})
                 return valid_claims, rejected, errors
             except Exception as e:
                 return [], [], [f"Failed to parse raw X12 file: {str(e)}"]
@@ -136,30 +296,21 @@ class X12ClaimLoader:
 
         # Fail closed on unrecognized claim_type
         claim_type_raw = str(x12_data.get("claim_type", "")).strip().upper()
+        claim_type: Optional[ClaimType] = None
         if not claim_type_raw:
             fg_versions = " ".join(
                 str(fg.get("version", "")) for fg in x12_data.get("functional_groups", []) if isinstance(fg, dict)
             )
-            if "X223" in fg_versions:
-                claim_type = ClaimType.FACILITY
-            elif "X224" in fg_versions:
-                claim_type = ClaimType.DENTAL
-            elif "X222" in fg_versions:
-                claim_type = ClaimType.PROFESSIONAL
-            else:
+            claim_type = _claim_type_from_version(fg_versions)
+            if claim_type is None:
                 raise ValueError("Missing 'claim_type' and unable to infer from functional_groups version.")
-        elif "FACILITY" in claim_type_raw or "837I" in claim_type_raw:
-            claim_type = ClaimType.FACILITY
-        elif "PROFESSIONAL" in claim_type_raw or "837P" in claim_type_raw:
-            claim_type = ClaimType.PROFESSIONAL
-        elif "DENTAL" in claim_type_raw or "837D" in claim_type_raw:
-            claim_type = ClaimType.DENTAL
-        elif "PHARMACY" in claim_type_raw or "NCPDP" in claim_type_raw:
-            claim_type = ClaimType.PHARMACY
-        elif "VISION" in claim_type_raw:
-            claim_type = ClaimType.VISION
         else:
-            raise ValueError(f"Unsupported claim_type: '{claim_type_raw}'")
+            for tokens, ctype in _CLAIM_TYPE_PATTERNS:
+                if any(tok in claim_type_raw for tok in tokens):
+                    claim_type = ctype
+                    break
+            if claim_type is None:
+                raise ValueError(f"Unsupported claim_type: '{claim_type_raw}'")
 
         # Fail closed on unrecognized line_of_business
         if "line_of_business" not in x12_data or not x12_data["line_of_business"]:
@@ -176,23 +327,16 @@ class X12ClaimLoader:
         principal_diag = l2300.get("principal_diagnosis", "R05.9")
 
         lines: List[ClaimLine] = []
-        l2400_list = x12_data.get("loop_2400", [])
-        for idx, l2400 in enumerate(l2400_list, start=1):
+        for idx, l2400 in enumerate(x12_data.get("loop_2400", []), start=1):
             sv1 = l2400.get("sv1", {})
             sv2 = l2400.get("sv2", {})
-            proc = sv1.get("procedure_code") or sv2.get("procedure_code") or "99214"
-            billed = float(sv1.get("charge_amount") or sv2.get("charge_amount") or 0.0)
-            units = float(sv1.get("units") or sv2.get("units") or 1.0)
-            rev_code = sv2.get("revenue_code")
-            modifiers = sv1.get("modifiers") or []
-
             lines.append(ClaimLine(
                 line_number=idx,
-                procedure_code=proc,
-                billed_amount=billed,
-                units=units,
-                revenue_code=rev_code,
-                modifiers=modifiers,
+                procedure_code=sv1.get("procedure_code") or sv2.get("procedure_code") or "99214",
+                billed_amount=float(sv1.get("charge_amount") or sv2.get("charge_amount") or 0.0),
+                units=float(sv1.get("units") or sv2.get("units") or 1.0),
+                revenue_code=sv2.get("revenue_code"),
+                modifiers=sv1.get("modifiers") or [],
                 service_date=l2400.get("service_date", "2026-01-15"),
             ))
 
@@ -209,17 +353,7 @@ class X12ClaimLoader:
             filing_date=x12_data.get("filing_date", "2026-02-01"),
         )
 
-    def _parse_raw_x12_text(self, raw_text: str) -> List[Claim]:
-        """Parses raw ANSI ASC X12 837 EDI format string into one or more Claim objects."""
-        claims: List[Claim] = []
-        raw_text = raw_text.strip()
-        if not raw_text:
-            return claims
-
-        seg_delim = "~" if "~" in raw_text else "\n"
-        segments = [s.strip() for s in raw_text.split(seg_delim) if s.strip()]
-        elem_delim = "*"
-
+    def _iter_raw_x12_claims(self, segments: Iterable[str]) -> Iterator[Claim]:
         # Transaction/envelope-level context
         claim_type = ClaimType.PROFESSIONAL
         lob = LineOfBusiness.COMMERCIAL
@@ -227,187 +361,67 @@ class X12ClaimLoader:
         billing_npi = "0000000000"
         rendering_npi = "0000000000"
         filing_date = "2026-02-01"
+        state = _RawClaimState()
 
-        # Claim-level mutable state
-        in_claim = False
-        claim_id = "CLM-X12-RAW"
-        claim_type_override: Optional[ClaimType] = None
-        principal_diag = "R05.9"
-        secondary_diags: List[str] = []
-        drg_code: Optional[str] = None
-        total_billed = 0.0
-        admission_date: Optional[str] = None
-        discharge_date: Optional[str] = None
-        claim_service_date = "2026-01-15"
-        lines: List[ClaimLine] = []
-
-        def flush_claim() -> None:
-            nonlocal in_claim, claim_id, claim_type_override, principal_diag
-            nonlocal secondary_diags, drg_code, total_billed
-            nonlocal admission_date, discharge_date, claim_service_date, lines
-            if not in_claim and not lines:
-                return
-            claims.append(Claim(
-                claim_id=claim_id,
-                claim_type=claim_type_override or claim_type,
-                line_of_business=lob,
-                member_id=member_id,
-                billing_provider_npi=billing_npi,
-                rendering_provider_npi=rendering_npi,
-                principal_diagnosis=principal_diag,
-                secondary_diagnoses=list(secondary_diags),
-                lines=list(lines),
-                total_billed_amount=total_billed,
-                admission_date=admission_date,
-                discharge_date=discharge_date,
-                filing_date=filing_date,
-                metadata={"drg_code": drg_code} if drg_code else {},
-            ))
-            in_claim = False
-            claim_id = "CLM-X12-RAW"
-            claim_type_override = None
-            principal_diag = "R05.9"
-            secondary_diags = []
-            drg_code = None
-            total_billed = 0.0
-            admission_date = None
-            discharge_date = None
-            claim_service_date = "2026-01-15"
-            lines = []
+        def flush_claim() -> Optional[Claim]:
+            nonlocal state
+            if not state.in_claim:
+                return None
+            flushed = state.to_claim(claim_type, lob, member_id, billing_npi, rendering_npi, filing_date)
+            state = _RawClaimState()
+            return flushed
 
         for seg in segments:
-            parts = seg.split(elem_delim)
+            parts = seg.split("*")
             tag = parts[0].upper()
 
             if tag == "ST":
-                flush_claim()
-                version = parts[3] if len(parts) > 3 else ""
-                if "X223" in version:
-                    claim_type = ClaimType.FACILITY
-                elif "X224" in version:
-                    claim_type = ClaimType.DENTAL
-                elif "X222" in version:
-                    claim_type = ClaimType.PROFESSIONAL
-
-            elif tag == "SE":
-                flush_claim()
-
+                if (flushed := flush_claim()) is not None:
+                    yield flushed
+                inferred_type = _claim_type_from_version(_part(parts, 3))
+                if inferred_type is not None:
+                    claim_type = inferred_type
+            elif tag in ("SE", "HL"):
+                if (flushed := flush_claim()) is not None:
+                    yield flushed
             elif tag == "BHT":
-                if len(parts) > 4 and parts[4]:
-                    parsed_filing = _format_x12_date(parts[4])
+                if (raw_filing := _part(parts, 4)):
+                    parsed_filing = _format_x12_date(raw_filing)
                     if parsed_filing:
                         filing_date = parsed_filing
-
-            elif tag == "HL":
-                flush_claim()
-
             elif tag == "NM1":
-                role = parts[1] if len(parts) > 1 else ""
-                if role in ("41", "40", "IL"):
-                    flush_claim()
-                if role == "41":  # Billing provider
-                    if len(parts) > 9 and parts[9]:
-                        billing_npi = parts[9]
-                        rendering_npi = billing_npi
+                role = _part(parts, 1)
+                if role in ("41", "40", "IL") and (flushed := flush_claim()) is not None:
+                    yield flushed
+                if role == "41" and (npi := _part(parts, 9)):  # Billing provider
+                    billing_npi = npi
+                    rendering_npi = npi
                 elif role == "40":  # Receiver / Payer
-                    payer_name = parts[3] if len(parts) > 3 else ""
-                    inferred = _infer_lob_from_text(payer_name)
+                    inferred = _infer_lob_from_text(_part(parts, 3))
                     if inferred is not None:
                         lob = inferred
-                elif role == "IL":  # Subscriber / Member
-                    if len(parts) > 9 and parts[9]:
-                        member_id = parts[9]
-                        inferred = _infer_lob_from_text(member_id)
-                        if inferred is not None:
-                            lob = inferred
-
+                elif role == "IL" and (sub_id := _part(parts, 9)):  # Subscriber / Member
+                    member_id = sub_id
+                    inferred = _infer_lob_from_text(member_id)
+                    if inferred is not None:
+                        lob = inferred
             elif tag == "CLM":
-                flush_claim()
-                in_claim = True
-                if len(parts) > 1 and parts[1]:
-                    claim_id = parts[1]
+                if (flushed := flush_claim()) is not None:
+                    yield flushed
+                state.in_claim = True
+                if (cid := _part(parts, 1)):
+                    state.claim_id = cid
                 if len(parts) > 2:
                     try:
-                        total_billed = float(parts[2])
+                        state.total_billed = float(parts[2])
                     except ValueError:
-                        total_billed = 0.0
-
+                        state.total_billed = 0.0
             elif tag == "HI":
-                for diag_elem in parts[1:]:
-                    if ":" in diag_elem:
-                        qual, code = diag_elem.split(":", 1)
-                        qual = qual.upper()
-                        if qual in ("BK", "ABK"):
-                            principal_diag = code
-                        elif qual in ("BF", "ABF"):
-                            secondary_diags.append(code)
-                        elif qual == "DR":
-                            drg_code = code
-
+                state.apply_hi(parts[1:])
             elif tag == "DTP":
-                qual = parts[1] if len(parts) > 1 else ""
-                if len(parts) > 3 and parts[3]:
-                    parsed_dt = _format_x12_date(parts[3])
-                    if parsed_dt:
-                        if qual == "472":
-                            if lines:
-                                lines[-1].service_date = parsed_dt
-                            else:
-                                claim_service_date = parsed_dt
-                        elif qual == "435":
-                            admission_date = parsed_dt
-                            claim_service_date = parsed_dt
-                        elif qual == "096":
-                            discharge_date = parsed_dt
+                state.apply_dtp(parts)
+            elif tag in ("SV1", "SV2", "SV3"):
+                state.append_service_line(tag, parts)
 
-            elif tag == "SV1":
-                in_claim = True
-                comp = parts[1].split(":") if len(parts) > 1 else []
-                proc = comp[1] if len(comp) > 1 else "99214"
-                mods = [m for m in comp[2:] if m] if len(comp) > 2 else []
-                charge = float(parts[2]) if len(parts) > 2 and parts[2] else 0.0
-                units = float(parts[4]) if len(parts) > 4 and parts[4] else 1.0
-
-                lines.append(ClaimLine(
-                    line_number=len(lines) + 1,
-                    procedure_code=proc,
-                    billed_amount=charge,
-                    units=units,
-                    modifiers=mods,
-                    service_date=claim_service_date,
-                ))
-
-            elif tag == "SV2":
-                in_claim = True
-                rev_code = parts[1] if len(parts) > 1 else "0110"
-                comp = parts[2].split(":") if len(parts) > 2 else []
-                proc = comp[1] if len(comp) > 1 else "0001"
-                charge = float(parts[3]) if len(parts) > 3 and parts[3] else 0.0
-                units = float(parts[5]) if len(parts) > 5 and parts[5] else 1.0
-
-                lines.append(ClaimLine(
-                    line_number=len(lines) + 1,
-                    procedure_code=proc,
-                    billed_amount=charge,
-                    units=units,
-                    revenue_code=rev_code,
-                    drg_code=drg_code,
-                    service_date=claim_service_date,
-                ))
-
-            elif tag == "SV3":
-                in_claim = True
-                claim_type_override = ClaimType.DENTAL
-                comp = parts[1].split(":") if len(parts) > 1 else []
-                proc = comp[1] if len(comp) > 1 else "D0120"
-                charge = float(parts[2]) if len(parts) > 2 and parts[2] else 0.0
-                lines.append(ClaimLine(
-                    line_number=len(lines) + 1,
-                    procedure_code=proc,
-                    billed_amount=charge,
-                    units=1.0,
-                    service_date=claim_service_date,
-                ))
-
-        flush_claim()
-        return claims
+        if (flushed := flush_claim()) is not None:
+            yield flushed

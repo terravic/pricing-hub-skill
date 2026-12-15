@@ -28,6 +28,27 @@ class AlertDispatcher:
     def __init__(self):
         self.alerts: List[PricingHubAlert] = []
 
+    def _emit(
+        self,
+        prefix: str,
+        severity: AlertSeverity,
+        alert_type: str,
+        message: str,
+        load_id: str,
+        action_required: str,
+    ) -> PricingHubAlert:
+        alert = PricingHubAlert(
+            alert_id=f"ALT-{prefix}-{uuid.uuid4().hex[:8].upper()}",
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            severity=severity,
+            alert_type=alert_type,
+            message=message,
+            load_id=load_id,
+            action_required=action_required,
+        )
+        self.alerts.append(alert)
+        return alert
+
     def dispatch_stalled_load_alert(
         self,
         record: PricingLoadRecord,
@@ -35,17 +56,14 @@ class AlertDispatcher:
         action_required: str,
     ) -> PricingHubAlert:
         """Dispatches a CRITICAL alert when a pricing load stalls."""
-        alert = PricingHubAlert(
-            alert_id=f"ALT-STALL-{uuid.uuid4().hex[:8].upper()}",
-            timestamp=datetime.now(timezone.utc).isoformat(),
+        return self._emit(
+            prefix="STALL",
             severity=AlertSeverity.CRITICAL,
             alert_type="STALLED_LOAD_DETECTED",
             message=f"Pricing Load '{record.load_id}' (Contract: {record.contract_id}) has STALLED. Reason: {root_cause}",
             load_id=record.load_id,
             action_required=action_required,
         )
-        self.alerts.append(alert)
-        return alert
 
     def dispatch_sla_breach_alert(
         self,
@@ -54,17 +72,15 @@ class AlertDispatcher:
         """Dispatches an alert when load duration exceeds its target SLA."""
         target_str = _format_duration(record.target_sla_seconds)
         elapsed_str = _format_duration(record.elapsed_seconds)
-        alert = PricingHubAlert(
-            alert_id=f"ALT-SLA-{uuid.uuid4().hex[:8].upper()}",
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            severity=AlertSeverity.CRITICAL if record.status == LoadStatus.STALLED else AlertSeverity.WARNING,
+        severity = AlertSeverity.CRITICAL if record.status == LoadStatus.STALLED else AlertSeverity.WARNING
+        return self._emit(
+            prefix="SLA",
+            severity=severity,
             alert_type="SLA_BREACH_WARNING",
             message=f"Pricing Load '{record.load_id}' has breached target SLA of {target_str} (Elapsed: {elapsed_str}).",
             load_id=record.load_id,
             action_required="Escalate to Pricing Operations Lead; expedite bottleneck resolution.",
         )
-        self.alerts.append(alert)
-        return alert
 
     def dispatch_validation_failure_alert(
         self,
@@ -73,17 +89,14 @@ class AlertDispatcher:
         discrepancy_count: int,
     ) -> PricingHubAlert:
         """Dispatches an alert when batch allowable validation fails above tolerance."""
-        alert = PricingHubAlert(
-            alert_id=f"ALT-VAL-{uuid.uuid4().hex[:8].upper()}",
-            timestamp=datetime.now(timezone.utc).isoformat(),
+        return self._emit(
+            prefix="VAL",
             severity=AlertSeverity.CRITICAL,
             alert_type="BATCH_VALIDATION_FAILURE",
             message=f"Quality gate breach in Load '{load_id}': {failure_rate_pct}% failure rate ({discrepancy_count} discrepancies).",
             load_id=load_id,
             action_required="Halt production migration. Inspect rate card differences and rerun parity checks.",
         )
-        self.alerts.append(alert)
-        return alert
 
     def get_active_alerts(self, severity: Optional[AlertSeverity] = None) -> List[PricingHubAlert]:
         if severity:

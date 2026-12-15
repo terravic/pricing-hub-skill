@@ -69,6 +69,15 @@ class ContractRateCard:
     mppr_rule: MPPRRule = field(default_factory=MPPRRule)
     contract_clauses: Dict[str, str] = field(default_factory=dict)  # section_id -> text
 
+    def find_percent_of_charges_rule(self, revenue_code: Optional[str]) -> Optional[PercentOfChargesRule]:
+        """Returns the first percent-of-charges rule matching the revenue code prefix."""
+        if not revenue_code:
+            return None
+        for rule in self.percent_of_charges_rules:
+            if rule.revenue_code_prefix and revenue_code.startswith(rule.revenue_code_prefix):
+                return rule
+        return None
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "contract_id": self.contract_id,

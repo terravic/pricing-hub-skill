@@ -115,18 +115,21 @@ class Claim:
         )
 
 
+_EXCLUDED_CLAIM_TYPES = frozenset({ClaimType.DENTAL, ClaimType.VISION, ClaimType.PHARMACY})
+_VALID_LOBS = frozenset({LineOfBusiness.COMMERCIAL, LineOfBusiness.MEDICARE, LineOfBusiness.MEDICAID})
+
+
 def validate_claim_scope(claim: Claim) -> Tuple[bool, Optional[str]]:
     """Enforces scope boundaries:
     - Supported LOBs: Commercial, Medicare, Medicaid
     - Supported Claim Types: Professional, Facility
     - Excluded: Dental, Vision, Pharmacy
     """
-    excluded_types = {ClaimType.DENTAL, ClaimType.VISION, ClaimType.PHARMACY}
-    if claim.claim_type in excluded_types:
+    if claim.claim_type in _EXCLUDED_CLAIM_TYPES:
         return False, f"REJECT_UNSUPPORTED_LOB_EXCLUSION: Claim type '{claim.claim_type.value}' is excluded from Pricing Hub processing."
 
-    valid_lobs = {LineOfBusiness.COMMERCIAL, LineOfBusiness.MEDICARE, LineOfBusiness.MEDICAID}
-    if claim.line_of_business not in valid_lobs:
-        return False, f"REJECT_UNSUPPORTED_LOB: Line of business '{claim.line_of_business.value}' is unsupported."
+    if claim.line_of_business not in _VALID_LOBS:
+        lob_label = getattr(claim.line_of_business, "value", claim.line_of_business)
+        return False, f"REJECT_UNSUPPORTED_LOB: Line of business '{lob_label}' is unsupported."
 
     return True, None

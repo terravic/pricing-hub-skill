@@ -3,6 +3,27 @@
 from typing import Dict, Any, Optional
 from src.ingestion.contract_parser import ContractParser
 from src.models.claim_models import LineOfBusiness
+from src.models.contract_models import ContractRateCard, PricingMethodology
+
+
+def _select_methodology(
+    contract: ContractRateCard,
+    service_type: Optional[str],
+    drg_code: Optional[str],
+    revenue_code: Optional[str],
+) -> PricingMethodology:
+    svc_upper = (service_type or "").upper()
+    if drg_code or "INPATIENT" in svc_upper:
+        return PricingMethodology.DRG_CASE_RATE
+    if contract.find_percent_of_charges_rule(revenue_code):
+        return PricingMethodology.PERCENT_OF_CHARGES
+    if revenue_code and revenue_code in contract.per_diem_rates:
+        return PricingMethodology.PER_DIEM
+    if contract.fee_schedule:
+        return PricingMethodology.FEE_SCHEDULE
+    if contract.drg_rules:
+        return PricingMethodology.DRG_CASE_RATE
+    return PricingMethodology.PERCENT_OF_CHARGES
 
 
 class ContractPickCog:
@@ -28,22 +49,7 @@ class ContractPickCog:
         if not contract:
             return None
 
-        svc_upper = (service_type or "").upper()
-        if drg_code or "INPATIENT" in svc_upper:
-            primary_methodology = "DRG_CASE_RATE"
-        elif revenue_code and any(
-            r.revenue_code_prefix and revenue_code.startswith(r.revenue_code_prefix)
-            for r in contract.percent_of_charges_rules
-        ):
-            primary_methodology = "PERCENT_OF_CHARGES"
-        elif revenue_code and revenue_code in contract.per_diem_rates:
-            primary_methodology = "PER_DIEM"
-        elif contract.fee_schedule:
-            primary_methodology = "FEE_SCHEDULE"
-        elif contract.drg_rules:
-            primary_methodology = "DRG_CASE_RATE"
-        else:
-            primary_methodology = "PERCENT_OF_CHARGES"
+        primary_methodology = _select_methodology(contract, service_type, drg_code, revenue_code)
 
         return {
             "provider_npi": provider_npi,
@@ -51,5 +57,5 @@ class ContractPickCog:
             "contract_name": contract.contract_name,
             "effective_start": contract.effective_start,
             "effective_end": contract.effective_end,
-            "pricing_methodology": primary_methodology,
+            "pricing_methodology": primary_methodology.value,
         }

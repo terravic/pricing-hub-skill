@@ -2,11 +2,12 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TypeVar
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "pricing_hub_config.yaml"
+_T = TypeVar("_T", int, float)
 
 
 @lru_cache(maxsize=4)
@@ -18,6 +19,14 @@ def load_config(config_path: Optional[str] = None) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"Pricing Hub config at {path} must be a YAML mapping.")
     return data
+
+
+def get_sla_threshold(key: str, default: _T, override: Optional[_T] = None) -> _T:
+    """Resolves a typed SLA threshold from override or pricing_hub_config.yaml."""
+    if override is not None:
+        return type(default)(override)
+    raw = load_config().get("sla_thresholds", {}).get(key, default)
+    return type(default)(raw)
 
 
 def resolve_data_path(key: str, filename: Optional[str] = None, config_path: Optional[str] = None) -> str:

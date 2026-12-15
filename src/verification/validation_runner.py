@@ -3,15 +3,39 @@
 import json
 import os
 import time
-from typing import Dict, List, Any, Optional
+from typing import Dict, Iterator, List, Any, Optional, Tuple
 from src.config import resolve_data_path
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
 from src.ingestion.x12_claim_loader import X12ClaimLoader
+from src.models.claim_models import Claim
 from src.pricing_engine.pricing_router import PricingRouter
 from src.verification.discrepancy_detector import DiscrepancyDetector
 from src.verification.audit_log_generator import AuditLogGenerator
-from src.models.pricing_models import ClaimDiscrepancy, DiscrepancyType
+from src.models.pricing_models import ClaimDiscrepancy, DiscrepancyType, PricedClaim
+
+
+def _make_error_discrepancy(
+    claim_id: str,
+    discrepancy_type: DiscrepancyType,
+    expected_disposition: str,
+    calculated_disposition: str,
+    root_cause: str,
+    expected_allowable: float = 0.0,
+    variance_percentage: float = 0.0,
+) -> ClaimDiscrepancy:
+    return ClaimDiscrepancy(
+        claim_id=claim_id,
+        line_number=0,
+        discrepancy_type=discrepancy_type,
+        expected_allowable=expected_allowable,
+        calculated_allowable=0.0,
+        variance_amount=expected_allowable,
+        variance_percentage=variance_percentage,
+        expected_disposition=expected_disposition,
+        calculated_disposition=calculated_disposition,
+        root_cause=root_cause,
+    )
 
 
 class ValidationRunner:
@@ -40,10 +64,64 @@ class ValidationRunner:
             max_variance_tolerance=max_variance_tolerance,
         )
         self.audit_gen = AuditLogGenerator()
+        self.last_sample_result: Optional[Tuple[Claim, Optional[PricedClaim]]] = None
+
+    def _iter_claim_inputs(
+        self,
+        claims_file_path: str,
+        load_errors: List[str],
+    ) -> Iterator[Tuple[Optional[Claim], Optional[Dict[str, Any]], Optional[ClaimDiscrepancy]]]:
+        """Yields (claim, ground_truth, error_discrepancy) without round-tripping parsed X12 claims."""
+        if claims_file_path.lower().endswith((".x12", ".edi")):
+            loaded_claims, rejected_list, x12_errs = self.claim_loader.load_claims_file(claims_file_path)
+            load_errors.extend(x12_errs)
+            for rej in rejected_list:
+                yield None, None, _make_error_discrepancy(
+                    claim_id=rej.get("claim_id", "UNKNOWN"),
+                    discrepancy_type=DiscrepancyType.SCOPE_REJECTION,
+                    expected_disposition="REJECTED",
+                    calculated_disposition="REJECTED",
+                    root_cause=f"Scope rejection: {rej.get('reason')}",
+                )
+            for claim in loaded_claims:
+                yield claim, None, None
+            return
+
+        with open(claims_file_path, "r", encoding="utf-8") as f:
+            raw_claims = json.load(f)
+        if isinstance(raw_claims, dict):
+            raw_claims = [raw_claims]
+        elif not isinstance(raw_claims, list):
+            raise ValueError(f"Claims JSON must be an object or array, got {type(raw_claims).__name__}")
+
+        for idx, raw in enumerate(raw_claims):
+            if not isinstance(raw, dict):
+                yield None, None, _make_error_discrepancy(
+                    claim_id=f"INDEX-{idx}",
+                    discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
+                    expected_disposition="VALID_CLAIM",
+                    calculated_disposition="PARSE_ERROR",
+                    root_cause=f"Claim item at index {idx} must be a JSON object, got {type(raw).__name__}",
+                )
+                continue
+            claim, err = self.claim_loader.load_claim_from_dict(raw)
+            if not claim:
+                yield None, None, _make_error_discrepancy(
+                    claim_id=raw.get("claim_id", "UNKNOWN"),
+                    discrepancy_type=DiscrepancyType.SCOPE_REJECTION,
+                    expected_disposition="REJECTED",
+                    calculated_disposition="REJECTED",
+                    root_cause=f"Scope rejection: {err}",
+                )
+                continue
+            yield claim, raw, None
 
     def run_validation(self, claims_file_path: str) -> Dict[str, Any]:
         """Runs batch verification against a claims dataset (with or without ground-truth expectations)."""
-        start_time = time.time()
+        start_time = time.perf_counter()
+        self.last_sample_result = None
+        total_claims = 0
+        valid_claim_idx = 0
         passed_claims = 0
         failed_claims = 0
         ground_truth_checked_claims = 0
@@ -56,68 +134,18 @@ class ValidationRunner:
         if not os.path.exists(claims_file_path):
             raise FileNotFoundError(f"Claims file not found: {claims_file_path}")
 
-        if claims_file_path.lower().endswith((".x12", ".edi")):
-            loaded_claims, rejected_list, x12_errs = self.claim_loader.load_claims_file(claims_file_path)
-            load_errors.extend(x12_errs)
-            raw_claims = [c.to_dict() for c in loaded_claims]
-            for rej in rejected_list:
-                failed_claims += 1
-                all_discrepancies.append(ClaimDiscrepancy(
-                    claim_id=rej.get("claim_id", "UNKNOWN"),
-                    line_number=0,
-                    discrepancy_type=DiscrepancyType.SCOPE_REJECTION,
-                    expected_allowable=0.0,
-                    calculated_allowable=0.0,
-                    variance_amount=0.0,
-                    variance_percentage=0.0,
-                    expected_disposition="REJECTED",
-                    calculated_disposition="REJECTED",
-                    root_cause=f"Scope rejection: {rej.get('reason')}",
-                ))
-        else:
-            with open(claims_file_path, "r", encoding="utf-8") as f:
-                raw_claims = json.load(f)
-            if isinstance(raw_claims, dict):
-                raw_claims = [raw_claims]
-            elif not isinstance(raw_claims, list):
-                raise ValueError(f"Claims JSON must be an object or array, got {type(raw_claims).__name__}")
-
-        total_claims = len(raw_claims) + len(all_discrepancies)
         policies = list(self.policy_parser.policies.values())
 
-        for idx, raw in enumerate(raw_claims):
-            if not isinstance(raw, dict):
+        for claim, raw, error_disc in self._iter_claim_inputs(claims_file_path, load_errors):
+            total_claims += 1
+            if error_disc is not None or claim is None:
                 failed_claims += 1
-                all_discrepancies.append(ClaimDiscrepancy(
-                    claim_id=f"INDEX-{idx}",
-                    line_number=0,
-                    discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
-                    expected_allowable=0.0,
-                    calculated_allowable=0.0,
-                    variance_amount=0.0,
-                    variance_percentage=0.0,
-                    expected_disposition="VALID_CLAIM",
-                    calculated_disposition="PARSE_ERROR",
-                    root_cause=f"Claim item at index {idx} must be a JSON object, got {type(raw).__name__}",
-                ))
+                if error_disc is not None:
+                    all_discrepancies.append(error_disc)
                 continue
 
-            claim, err = self.claim_loader.load_claim_from_dict(raw)
-            if not claim:
-                failed_claims += 1
-                all_discrepancies.append(ClaimDiscrepancy(
-                    claim_id=raw.get("claim_id", "UNKNOWN"),
-                    line_number=0,
-                    discrepancy_type=DiscrepancyType.SCOPE_REJECTION,
-                    expected_allowable=0.0,
-                    calculated_allowable=0.0,
-                    variance_amount=0.0,
-                    variance_percentage=0.0,
-                    expected_disposition="REJECTED",
-                    calculated_disposition="REJECTED",
-                    root_cause=f"Scope rejection: {err}",
-                ))
-                continue
+            sample_slot = valid_claim_idx
+            valid_claim_idx += 1
 
             # Strict fail-closed contract resolution (no arbitrary LOB fallback for uncontracted NPIs)
             contract = self.contract_parser.get_contract_for_provider(
@@ -125,17 +153,18 @@ class ValidationRunner:
                 lob=claim.line_of_business,
             )
             if not contract:
+                if sample_slot in (0, 5):
+                    self.last_sample_result = (claim, None)
                 failed_claims += 1
-                all_discrepancies.append(ClaimDiscrepancy(
+                expected_allowable = self.detector.extract_expected_allowable(raw) if raw is not None else 0.0
+                expected_disp = str(raw.get("expected_disposition", "PAID")).upper() if raw is not None else "PAID"
+                all_discrepancies.append(_make_error_discrepancy(
                     claim_id=claim.claim_id,
-                    line_number=0,
                     discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
-                    expected_allowable=float(raw.get("expected_total_allowable") or 0.0),
-                    calculated_allowable=0.0,
-                    variance_amount=float(raw.get("expected_total_allowable") or 0.0),
-                    variance_percentage=100.0 if raw.get("expected_total_allowable") else 0.0,
-                    expected_disposition=str(raw.get("expected_disposition", "PAID")).upper(),
+                    expected_disposition=expected_disp,
                     calculated_disposition="UNCONTRACTED",
+                    expected_allowable=expected_allowable,
+                    variance_percentage=100.0 if expected_allowable else 0.0,
                     root_cause=(
                         f"No contracted rate card found for provider NPI '{claim.billing_provider_npi}' "
                         f"under LOB '{claim.line_of_business.value}'."
@@ -144,10 +173,12 @@ class ValidationRunner:
                 continue
 
             priced = self.router.price_claim(claim, contract, policies)
+            if sample_slot in (0, 5):
+                self.last_sample_result = (claim, priced)
             total_billed += priced.total_billed
             total_allowable += priced.total_allowable
 
-            if not self.detector.has_ground_truth(raw):
+            if raw is None or not self.detector.has_ground_truth(raw):
                 unverified_claims += 1
                 continue
 
@@ -160,14 +191,14 @@ class ValidationRunner:
                 all_discrepancies.extend(discrepancies)
 
         if ground_truth_checked_claims > 0:
-            denom = ground_truth_checked_claims + (failed_claims - (ground_truth_checked_claims - passed_claims))
-            concordance_rate: Optional[float] = round((passed_claims / denom * 100.0) if denom > 0 else 0.0, 2)
+            # Includes scope, parse, and uncontracted failures alongside ground-truth mismatches.
+            concordance_rate: Optional[float] = round(passed_claims / (passed_claims + failed_claims) * 100.0, 2)
         elif failed_claims > 0:
             concordance_rate = 0.0
         else:
             concordance_rate = None
 
-        elapsed_sec = round(time.time() - start_time, 3)
+        elapsed_sec = round(time.perf_counter() - start_time, 3)
 
         return {
             "total_claims": total_claims,

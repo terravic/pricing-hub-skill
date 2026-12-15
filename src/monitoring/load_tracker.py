@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
-from src.config import load_config
+from src.config import get_sla_threshold
 from src.models.monitoring_models import (
     PricingLoadRecord,
     LoadStatus,
@@ -18,15 +18,38 @@ class PricingLoadTracker:
     """Monitors all pricing loads in real time, categorizes statuses, and pinpoints bottlenecks."""
 
     def __init__(self, target_sla_seconds: Optional[int] = None):
-        sla_cfg = load_config().get("sla_thresholds", {})
-        self.target_sla_seconds = (
-            int(sla_cfg.get("stalled_sla_limit_seconds", 14400))
-            if target_sla_seconds is None
-            else int(target_sla_seconds)
+        self.target_sla_seconds = get_sla_threshold(
+            "stalled_sla_limit_seconds", 14400, target_sla_seconds
         )
         self.loads: Dict[str, PricingLoadRecord] = {}
         self.analyzer = BottleneckAnalyzer()
         self.dispatcher = AlertDispatcher()
+
+    def _require_load(self, load_id: str) -> PricingLoadRecord:
+        record = self.loads.get(load_id)
+        if not record:
+            raise ValueError(f"Pricing load '{load_id}' not found.")
+        return record
+
+    def _transition_to_stalled(
+        self,
+        record: PricingLoadRecord,
+        reason: BottleneckReason,
+        details: Optional[str],
+        action_required: str,
+    ) -> None:
+        was_same_stall = record.status == LoadStatus.STALLED and record.bottleneck_reason == reason
+        record.status = LoadStatus.STALLED
+        record.bottleneck_reason = reason
+        record.bottleneck_details = details
+        if not was_same_stall:
+            self.dispatcher.dispatch_stalled_load_alert(record, details or "", action_required)
+
+    @staticmethod
+    def _clear_bottleneck(record: PricingLoadRecord, status: LoadStatus) -> None:
+        record.status = status
+        record.bottleneck_reason = BottleneckReason.NONE
+        record.bottleneck_details = None
 
     def register_load(
         self,
@@ -44,15 +67,9 @@ class PricingLoadTracker:
             contract_id=contract_id,
             line_of_business=line_of_business,
             total_claims=total_claims,
-            loaded_claims=0,
-            failed_claims=0,
-            status=LoadStatus.OUTSTANDING,
-            bottleneck_reason=BottleneckReason.NONE,
             created_at=now_str,
             updated_at=now_str,
             target_sla_seconds=self.target_sla_seconds,
-            elapsed_seconds=0,
-            is_sla_breached=False,
         )
         record.estimated_completion_time = self.analyzer.calculate_eta(record)
         self.loads[lid] = record
@@ -69,9 +86,7 @@ class PricingLoadTracker:
         has_date_conflict: bool = False,
     ) -> PricingLoadRecord:
         """Updates claim processing counts and checks for bottlenecks/SLAs."""
-        record = self.loads.get(load_id)
-        if not record:
-            raise ValueError(f"Pricing load '{load_id}' not found.")
+        record = self._require_load(load_id)
 
         record.loaded_claims += loaded_increment
         record.failed_claims += failed_increment
@@ -89,23 +104,13 @@ class PricingLoadTracker:
         )
 
         if reason != BottleneckReason.NONE:
-            was_same_stall = record.status == LoadStatus.STALLED and record.bottleneck_reason == reason
-            record.status = LoadStatus.STALLED
-            record.bottleneck_reason = reason
-            record.bottleneck_details = details
-            if not was_same_stall:
-                self.dispatcher.dispatch_stalled_load_alert(record, details or "", action or "")
+            self._transition_to_stalled(record, reason, details, action or "")
         elif (record.loaded_claims + record.failed_claims) >= record.total_claims and record.total_claims > 0:
-            record.status = LoadStatus.LOADED
-            record.bottleneck_reason = BottleneckReason.NONE
-            record.bottleneck_details = None
+            self._clear_bottleneck(record, LoadStatus.LOADED)
         elif record.status == LoadStatus.STALLED:
             # Recover to OUTSTANDING once bottleneck clears prior to 100% completion
-            record.status = LoadStatus.OUTSTANDING
-            record.bottleneck_reason = BottleneckReason.NONE
-            record.bottleneck_details = None
+            self._clear_bottleneck(record, LoadStatus.OUTSTANDING)
 
-        # Check SLA breach after status transition so stalled loads get CRITICAL severity
         if record.elapsed_seconds > record.target_sla_seconds and not record.is_sla_breached:
             record.is_sla_breached = True
             self.dispatcher.dispatch_sla_breach_alert(record)
@@ -121,60 +126,45 @@ class PricingLoadTracker:
         action_required: str,
     ) -> PricingLoadRecord:
         """Manually forces a load to STALLED status with root cause."""
-        record = self.loads.get(load_id)
-        if not record:
-            raise ValueError(f"Pricing load '{load_id}' not found.")
+        record = self._require_load(load_id)
 
-        was_same_stall = record.status == LoadStatus.STALLED and record.bottleneck_reason == reason
-        record.status = LoadStatus.STALLED
-        record.bottleneck_reason = reason
-        record.bottleneck_details = details
         record.updated_at = datetime.now(timezone.utc).isoformat()
         record.estimated_completion_time = "STALLED"
-        if not was_same_stall:
-            self.dispatcher.dispatch_stalled_load_alert(record, details, action_required)
+        self._transition_to_stalled(record, reason, details, action_required)
         return record
 
     def mark_completed(self, load_id: str) -> PricingLoadRecord:
         """Marks a load as LOADED (ready for claim execution)."""
-        record = self.loads.get(load_id)
-        if not record:
-            raise ValueError(f"Pricing load '{load_id}' not found.")
+        record = self._require_load(load_id)
 
-        record.status = LoadStatus.LOADED
+        self._clear_bottleneck(record, LoadStatus.LOADED)
         record.loaded_claims = max(0, record.total_claims - record.failed_claims)
-        record.bottleneck_reason = BottleneckReason.NONE
-        record.bottleneck_details = None
         record.updated_at = datetime.now(timezone.utc).isoformat()
         record.estimated_completion_time = "COMPLETED"
         return record
 
     def get_pipeline_summary(self) -> Dict[str, Any]:
         """Returns real-time pipeline status breakdown and bottleneck overview."""
-        all_records = list(self.loads.values())
-        loaded = sum(1 for r in all_records if r.status == LoadStatus.LOADED)
-        outstanding = sum(1 for r in all_records if r.status == LoadStatus.OUTSTANDING)
-        stalled = sum(1 for r in all_records if r.status == LoadStatus.STALLED)
-        sla_breached = sum(1 for r in all_records if r.is_sla_breached)
+        counts = {"LOADED": 0, "OUTSTANDING": 0, "STALLED": 0}
+        sla_breached = 0
+        stalled_details = []
 
-        stalled_details = [
-            {
-                "load_id": r.load_id,
-                "contract_id": r.contract_id,
-                "reason": r.bottleneck_reason.value,
-                "details": r.bottleneck_details,
-                "elapsed_hours": round(r.elapsed_seconds / 3600, 1),
-            }
-            for r in all_records if r.status == LoadStatus.STALLED
-        ]
+        for record in self.loads.values():
+            counts[record.status.value] = counts.get(record.status.value, 0) + 1
+            if record.is_sla_breached:
+                sla_breached += 1
+            if record.status == LoadStatus.STALLED:
+                stalled_details.append({
+                    "load_id": record.load_id,
+                    "contract_id": record.contract_id,
+                    "reason": record.bottleneck_reason.value,
+                    "details": record.bottleneck_details,
+                    "elapsed_hours": round(record.elapsed_seconds / 3600, 1),
+                })
 
         return {
-            "total_loads": len(all_records),
-            "status_counts": {
-                "LOADED": loaded,
-                "OUTSTANDING": outstanding,
-                "STALLED": stalled,
-            },
+            "total_loads": len(self.loads),
+            "status_counts": counts,
             "sla_breaches": sla_breached,
             "stalled_bottlenecks": stalled_details,
             "active_alerts_count": len(self.dispatcher.alerts),

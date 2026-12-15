@@ -1,7 +1,6 @@
 """Chain-of-Thought Audit Log Generator with Policy Paragraph Citations."""
 
-import json
-from typing import Dict, Any, List
+from typing import Dict, Any
 from src.models.claim_models import Claim
 from src.models.pricing_models import PricedClaim
 
@@ -11,9 +10,8 @@ class AuditLogGenerator:
 
     def generate_claim_audit_trail(self, claim: Claim, priced: PricedClaim) -> Dict[str, Any]:
         """Assembles a comprehensive audit record for an adjudicated claim."""
-        lines_audit = []
-        for pl in priced.lines:
-            line_record = {
+        lines_audit = [
+            {
                 "line_number": pl.line_number,
                 "procedure_code": pl.procedure_code,
                 "billed_charge": f"${pl.billed_amount:,.2f}",
@@ -26,9 +24,10 @@ class AuditLogGenerator:
                 "policy_citations": pl.policy_citations,
                 "calculation_reasoning": pl.audit_trail,
             }
-            lines_audit.append(line_record)
+            for pl in priced.lines
+        ]
 
-        audit_doc = {
+        return {
             "claim_id": claim.claim_id,
             "line_of_business": claim.line_of_business.value,
             "claim_type": claim.claim_type.value,
@@ -46,26 +45,27 @@ class AuditLogGenerator:
             },
             "line_item_audit": lines_audit,
         }
-        return audit_doc
 
     def format_markdown_report(self, audit_doc: Dict[str, Any]) -> str:
         """Formats an audit document into clean Markdown for presentation or logging."""
-        md = []
-        md.append(f"### Claim Adjudication Audit Report: `{audit_doc['claim_id']}`")
-        md.append(f"- **Line of Business**: {audit_doc['line_of_business']} | **Type**: {audit_doc['claim_type']}")
-        md.append(f"- **Member ID**: `{audit_doc['member_id']}` | **Contract ID**: `{audit_doc['contract_id']}`")
-        md.append(f"- **Financial Summary**: Billed: **{audit_doc['summary']['total_billed']}** | Allowable: **{audit_doc['summary']['total_allowable']}** | Disposition: **`{audit_doc['summary']['overall_disposition']}`**\n")
-        md.append("| Line | CPT/Rev | Billed | Allowable | Method | Disp | Policy / Contract Citations |")
-        md.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
+        md = [
+            f"### Claim Adjudication Audit Report: `{audit_doc['claim_id']}`",
+            f"- **Line of Business**: {audit_doc['line_of_business']} | **Type**: {audit_doc['claim_type']}",
+            f"- **Member ID**: `{audit_doc['member_id']}` | **Contract ID**: `{audit_doc['contract_id']}`",
+            f"- **Financial Summary**: Billed: **{audit_doc['summary']['total_billed']}** | Allowable: **{audit_doc['summary']['total_allowable']}** | Disposition: **`{audit_doc['summary']['overall_disposition']}`**\n",
+            "| Line | CPT/Rev | Billed | Allowable | Method | Disp | Policy / Contract Citations |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
 
-        for l in audit_doc["line_item_audit"]:
-            cits = "; ".join(l["policy_citations"] + l["contract_citations"])
-            if not cits:
-                cits = "N/A"
-            md.append(f"| {l['line_number']} | {l['procedure_code']} | {l['billed_charge']} | {l['allowable_amount']} | {l['pricing_methodology']} | {l['disposition']} | {cits} |")
+        for line in audit_doc["line_item_audit"]:
+            cits = "; ".join(line["policy_citations"] + line["contract_citations"]) or "N/A"
+            md.append(
+                f"| {line['line_number']} | {line['procedure_code']} | {line['billed_charge']} | "
+                f"{line['allowable_amount']} | {line['pricing_methodology']} | {line['disposition']} | {cits} |"
+            )
 
         md.append("\n**Chain of Thought Adjudication Steps:**")
-        for l in audit_doc["line_item_audit"]:
-            md.append(f"- **Line {l['line_number']} ({l['procedure_code']})**: " + " | ".join(l["calculation_reasoning"]))
+        for line in audit_doc["line_item_audit"]:
+            md.append(f"- **Line {line['line_number']} ({line['procedure_code']})**: " + " | ".join(line["calculation_reasoning"]))
 
         return "\n".join(md)
