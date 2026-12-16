@@ -6,6 +6,7 @@
   <title>Pricing Hub - Interactive Process Inspector</title>
   <style>
     :root {
+      color-scheme: light;
       --bg-page: #F8FAFC;
       --bg-card: #FFFFFF;
       --bg-card-header: #F1F5F9;
@@ -28,7 +29,8 @@
       --code-text: #0F172A;
     }
 
-    [data-theme="dark"] {
+    :root[data-theme="dark"] {
+      color-scheme: dark;
       --bg-page: #0F172A;
       --bg-card: #1E293B;
       --bg-card-header: #334155;
@@ -59,8 +61,12 @@
     .header-title p { font-size: 13px; color: var(--text-muted); }
     .header-actions { display: flex; align-items: center; gap: 12px; }
 
-    .theme-toggle-btn { background: var(--bg-card); border: 1px solid var(--border); color: var(--text-main); padding: 6px 14px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
-    .theme-toggle-btn:hover { border-color: var(--primary); }
+    .theme-selector { display: inline-flex; align-items: center; gap: 2px; padding: 3px; background: var(--bg-card-header); border: 1px solid var(--border); border-radius: 8px; }
+    .theme-selector-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--text-muted); cursor: pointer; transition: background-color 0.15s, color 0.15s, box-shadow 0.15s; }
+    .theme-selector-btn:hover { color: var(--text-main); }
+    .theme-selector-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+    .theme-selector-btn.active { background: var(--bg-card); color: var(--primary); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12); }
+    .theme-selector-btn svg { display: block; pointer-events: none; }
 
     .nav-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); margin-bottom: 20px; overflow-x: auto; }
     .tab-btn { background: none; border: none; border-bottom: 2px solid transparent; padding: 8px 16px; font-size: 13px; font-weight: 600; color: var(--text-muted); cursor: pointer; white-space: nowrap; transition: all 0.2s; }
@@ -143,8 +149,23 @@
     .adj-item-table tr:hover { background-color: var(--bg-card); }
 
   </style>
+  <script>
+    (function () {
+      let pref = 'system';
+      try {
+        const saved = localStorage.getItem('pricing_hub_theme');
+        if (saved === 'light' || saved === 'dark' || saved === 'system') pref = saved;
+      } catch (e) { /* Ignore storage access errors in sandboxed/file:// contexts. */ }
+      let prefersDark = false;
+      try {
+        prefersDark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      } catch (e) { /* Ignore matchMedia errors in restricted environments. */ }
+      const effective = pref !== 'system' ? pref : (prefersDark ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', effective);
+    })();
+  </script>
 </head>
-<body data-theme="light">
+<body>
 
   <header>
     <div class="header-title">
@@ -153,7 +174,25 @@
     </div>
     <div class="header-actions">
       <span class="badge badge-success">Engine Online</span>
-      <button class="theme-toggle-btn" id="themeToggleBtn" onclick="toggleTheme()">Dark Mode</button>
+      <div id="themeSelector" class="theme-selector" role="group" aria-label="Color theme">
+        <button type="button" id="themeBtnLight" class="theme-selector-btn" data-theme="light" title="Light theme" aria-label="Light theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+          </svg>
+        </button>
+        <button type="button" id="themeBtnDark" class="theme-selector-btn" data-theme="dark" title="Dark theme" aria-label="Dark theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <button type="button" id="themeBtnSystem" class="theme-selector-btn" data-theme="system" title="System theme" aria-label="System theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+          </svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -318,8 +357,8 @@
           <span id="ingestionDocTitle" style="font-size: 13px; font-weight: 600; color: var(--text-main);">Regional Commercial Health Network Agreement</span>
         </div>
         <div style="display: flex; gap: 8px;">
-          <button class="btn btn-outline btn-sm" id="copyRawDocBtn" onclick="copyRawDocText()">Copy Raw Text</button>
-          <button class="btn btn-outline btn-sm" id="copyParsedJsonBtn" onclick="copyParsedJsonText()">Copy Parsed JSON</button>
+          <button class="btn btn-outline btn-sm" id="copyRawDocBtn" onclick="copyTextarea('ingestionRawViewer', this, 'Copied Raw Text!')">Copy Raw Text</button>
+          <button class="btn btn-outline btn-sm" id="copyParsedJsonBtn" onclick="copyTextarea('ingestionJsonViewer', this, 'Copied Parsed JSON!')">Copy Parsed JSON</button>
         </div>
       </div>
 
@@ -531,10 +570,6 @@
           </tr>
         </tbody>
       </table>
-      <div id="cotDisplay" style="display: none; margin-top: 14px;">
-        <div style="font-size: 13px; font-weight: 700; margin-bottom: 4px;" id="cotTitle">Chain of Thought Audit Trail</div>
-        <div class="audit-box" id="cotText"></div>
-      </div>
     </div>
 
       <!-- DUAL-PANE VIEW-ONLY CLAIM EDI & JSON INSPECTOR -->
@@ -568,9 +603,9 @@
             </select>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <button class="btn btn-primary" id="adjudicateClaimBtn" onclick="adjudicateCurrentClaim(true)">Adjudicate Claim</button>
-            <button class="btn btn-outline" id="copyClaimX12Btn" onclick="copyClaimX12()">Copy Raw X12</button>
-            <button class="btn btn-outline" id="copyClaimJsonBtn" onclick="copyClaimJson()">Copy Structured JSON</button>
+            <button class="btn" id="adjudicateClaimBtn" onclick="adjudicateCurrentClaim(true)">Adjudicate Claim</button>
+            <button class="btn btn-outline" id="copyClaimX12Btn" onclick="copyTextarea('rawX12Input', this, 'Copied Raw X12!')">Copy Raw X12</button>
+            <button class="btn btn-outline" id="copyClaimJsonBtn" onclick="copyTextarea('convertedJsonOutput', this, 'Copied Structured JSON!')">Copy Structured JSON</button>
           </div>
         </div>
 
@@ -622,7 +657,7 @@
               <span style="font-weight: 700; font-size: 14px; color: var(--text-main);">Adjudication Engine Workbench</span>
               <span class="badge badge-neutral">Ready for Evaluation</span>
             </div>
-            <button class="btn btn-sm btn-primary" onclick="adjudicateCurrentClaim(true)">Run Adjudication Engine</button>
+            <button class="btn btn-sm" onclick="adjudicateCurrentClaim(true)">Run Adjudication Engine</button>
           </div>
           <div style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">
             Click <strong>Adjudicate Claim</strong> above to execute the 4-stage pricing engine pipeline: EDI de-segmentation, Scope Enforcement Gate validation, contract fee schedule/DRG matching, and modifier calculations with step-by-step audit logging.
@@ -889,9 +924,41 @@ Output: {
       }
     };
 
+    const SURGICAL_CPTS = new Set(['29881', '29882', '45378', '45380']);
+    const EM_CPTS = new Set(['99213', '99214', '99215']);
+    const CPT_DESCRIPTIONS = {
+      '99214': 'Office Visit Level 4 Established',
+      '71046': 'Chest X-Ray 2 Views',
+      '29881': 'Knee Arthroscopy w/ Meniscectomy',
+      '29882': 'Knee Arthroscopy w/ Meniscus Repair'
+    };
+    const DISPOSITION_STYLES = {
+      PAID: { badge: 'badge-success', color: '#16A34A' },
+      SUSPENDED: { badge: 'badge-warning', color: '#D97706' },
+      DENIED: { badge: 'badge-danger', color: '#DC2626' }
+    };
+
+    function hasOwn(obj, key) {
+      return Object.prototype.hasOwnProperty.call(obj, key);
+    }
+
+    function roundCents(value) {
+      return Math.round(value * 100) / 100;
+    }
+
+    function formatUsd(value) {
+      return `$${(Number(value) || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+    }
+
+    function badgeClassForStatus(status) {
+      if (status.includes('PAID')) return 'badge-success';
+      if (status.includes('SUSPENDED')) return 'badge-warning';
+      return 'badge-danger';
+    }
+
     function isSurgicalCpt(code) {
       if (!code || code === '36415') return false;
-      if (['29881', '29882', '45378', '45380'].includes(code)) return true;
+      if (SURGICAL_CPTS.has(code)) return true;
       if (/^\d{5}$/.test(code)) {
         const n = parseInt(code, 10);
         return n >= 10000 && n <= 69999;
@@ -907,6 +974,14 @@ Output: {
       return dt;
     }
 
+    function formatX12Date(raw) {
+      const token = String(raw || '').split('-')[0].trim();
+      if (/^\d{8}$/.test(token)) {
+        return `${token.slice(0, 4)}-${token.slice(4, 6)}-${token.slice(6, 8)}`;
+      }
+      return null;
+    }
+
     function inferLobFromString(text) {
       const upper = String(text || '').toUpperCase();
       if (upper.includes('MEDICAID') || upper.includes('MCD')) return 'MEDICAID';
@@ -915,27 +990,72 @@ Output: {
       return null;
     }
 
-    // Theme Switcher Logic with persistence
-    function toggleTheme() {
-      const current = document.body.getAttribute('data-theme') || 'light';
-      const target = current === 'light' ? 'dark' : 'light';
-      document.body.setAttribute('data-theme', target);
-      document.getElementById('themeToggleBtn').innerText = target === 'light' ? 'Dark Mode' : 'Light Mode';
-      try { localStorage.setItem('pricing_hub_theme', target); } catch(e) {}
+    // Theme Selector Logic (Light / Dark / System) with persistence & live OS sync
+    const THEME_STORAGE_KEY = 'pricing_hub_theme';
+    const VALID_THEMES = new Set(['light', 'dark', 'system']);
+    let systemDarkMedia = null;
+    try {
+      if (typeof window.matchMedia === 'function') {
+        systemDarkMedia = window.matchMedia('(prefers-color-scheme: dark)');
+      }
+    } catch (e) { /* Ignore matchMedia errors in restricted environments. */ }
+    let currentThemePreference = 'system';
+    let themeSelectorButtons = [];
+
+    function resolveEffectiveTheme(pref) {
+      if (pref === 'light' || pref === 'dark') return pref;
+      return (systemDarkMedia && systemDarkMedia.matches) ? 'dark' : 'light';
     }
 
-    // Initialize Theme
-    (function initTheme() {
+    function syncThemeSelectorUI(pref) {
+      themeSelectorButtons.forEach(btn => {
+        const isActive = btn.getAttribute('data-theme') === pref;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
+
+    function setThemePreference(pref, { persist = true } = {}) {
+      const normalized = VALID_THEMES.has(pref) ? pref : 'system';
+      currentThemePreference = normalized;
+      document.documentElement.setAttribute('data-theme', resolveEffectiveTheme(normalized));
+      syncThemeSelectorUI(normalized);
+      if (persist) {
+        try {
+          localStorage.setItem(THEME_STORAGE_KEY, normalized);
+        } catch (e) { /* Ignore storage quota/permission errors in sandboxed contexts. */ }
+      }
+    }
+
+    (function initThemeSelector() {
+      themeSelectorButtons = Array.from(document.querySelectorAll('#themeSelector .theme-selector-btn'));
+      let saved = null;
       try {
-        const saved = localStorage.getItem('pricing_hub_theme');
-        if (saved) {
-          document.body.setAttribute('data-theme', saved);
-          document.getElementById('themeToggleBtn').innerText = saved === 'light' ? 'Dark Mode' : 'Light Mode';
+        saved = localStorage.getItem(THEME_STORAGE_KEY);
+      } catch (e) { /* Ignore storage access errors in sandboxed/file:// contexts. */ }
+
+      setThemePreference(saved, { persist: false });
+
+      themeSelectorButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          setThemePreference(btn.getAttribute('data-theme'), { persist: true });
+        });
+      });
+
+      if (systemDarkMedia) {
+        const onSystemThemeChange = () => {
+          if (currentThemePreference === 'system') {
+            setThemePreference('system', { persist: false });
+          }
+        };
+        if (typeof systemDarkMedia.addEventListener === 'function') {
+          systemDarkMedia.addEventListener('change', onSystemThemeChange);
+        } else if (typeof systemDarkMedia.addListener === 'function') {
+          systemDarkMedia.addListener(onSystemThemeChange);
         }
-      } catch(e) {}
+      }
     })();
 
-    // Tab Navigation
     function switchTab(tabId) {
       document.querySelectorAll('.tab-btn').forEach(b => {
         b.classList.remove('active');
@@ -948,7 +1068,87 @@ Output: {
       if (targetPanel) targetPanel.classList.add('active');
     }
 
-    // Interactive Pricing Simulator
+    function evaluateSimulation({ lob, cpt, mod, filing, schedule }) {
+      const limitDays = schedule.timely_limit_days;
+      const rates = schedule.fee_schedule;
+      const baseRate = hasOwn(rates, cpt) ? rates[cpt] : null;
+
+      if (filing === 'LATE') {
+        return {
+          allowable: 0.0,
+          disposition: 'DENIED',
+          citation: `PAYER-RP-003, Paragraph 1.2; ${lob} Timely Filing Limit (${limitDays} days) Exceeded (CARC CO-29)`,
+          notes: [`Untimely submission beyond ${limitDays}-day filing window.`]
+        };
+      }
+      if (cpt === '99000') {
+        return {
+          allowable: 0.0,
+          disposition: 'DENIED',
+          citation: 'PAYER-RP-018, Paragraph 5.1; Incidental Specimen Handling Bundled (CARC CO-97)',
+          notes: ['Service is incidental and bundled into primary procedure.']
+        };
+      }
+      if (baseRate === null) {
+        return {
+          allowable: 0.0,
+          disposition: 'DENIED',
+          citation: `${schedule.contract_id}: Procedure code not contracted (CARC CO-16)`,
+          notes: [`CPT ${cpt} not found on contracted fee schedule.`]
+        };
+      }
+
+      if (mod === '51') {
+        if (isSurgicalCpt(cpt)) {
+          return {
+            allowable: roundCents(baseRate * 0.5),
+            disposition: 'PAID',
+            citation: 'PAYER-RP-042, Paragraph 4.1; MPPR 50% Secondary Surgical Discount',
+            notes: ['50% Multiple Procedure Reduction applied to qualifying surgical procedure.']
+          };
+        }
+        return {
+          allowable: baseRate,
+          disposition: 'PAID',
+          citation: `${schedule.contract_id}, Section 3.1: Professional Fee Schedule Exhibit A Rate`,
+          notes: ['Modifier -51 MPPR applies only to qualifying multiple surgical procedures; E&M/non-surgical paid at 100%.']
+        };
+      }
+      if (mod === '26' || mod === 'TC') {
+        const splitKey = `${cpt}-${mod}`;
+        if (hasOwn(rates, splitKey)) {
+          return {
+            allowable: rates[splitKey],
+            disposition: 'PAID',
+            citation: `${schedule.contract_id}, Section 6.4: Diagnostic Split Schedule (Modifier ${mod})`,
+            notes: [mod === '26' ? 'Reimbursed professional component from contract schedule.' : 'Reimbursed technical component from contract schedule.']
+          };
+        }
+        return {
+          allowable: baseRate,
+          disposition: 'PAID',
+          citation: `${schedule.contract_id}, Section 3.1: Professional Fee Schedule Exhibit A Rate`,
+          notes: [`No contracted -${mod} component schedule exists for CPT ${cpt}; priced at global schedule rate.`]
+        };
+      }
+      if (mod === '25') {
+        return {
+          allowable: baseRate,
+          disposition: 'PAID',
+          citation: 'PAYER-RP-109, Paragraph 3.2; Separately Identifiable E&M with Modifier 25',
+          notes: ['Modifier 25 validated for distinct service.']
+        };
+      }
+      return {
+        allowable: baseRate,
+        disposition: 'PAID',
+        citation: `${schedule.contract_id}, Section 3.1: Professional Fee Schedule Exhibit A Rate`,
+        notes: []
+      };
+    }
+
+    let lastSimLob = null;
+
     function runSimulation() {
       const lob = document.getElementById('simLob').value;
       const cpt = document.getElementById('simCpt').value;
@@ -957,65 +1157,16 @@ Output: {
       const filing = document.getElementById('simFiling').value;
 
       const schedule = CONTRACT_SCHEDULES[lob] || CONTRACT_SCHEDULES.COMMERCIAL;
-      const limitDays = schedule.timely_limit_days;
-      const timelyOpt = document.getElementById('simFilingTimelyOpt');
-      const lateOpt = document.getElementById('simFilingLateOpt');
-      if (timelyOpt) timelyOpt.textContent = `Timely (Within ${limitDays} Days)`;
-      if (lateOpt) lateOpt.textContent = `Untimely (> ${limitDays} Days Post-Service)`;
-
-      let allowable = 0.0;
-      let disposition = 'PAID';
-      let citation = '';
-      let notes = [];
-
-      const rates = schedule.fee_schedule;
-      const hasCode = Object.prototype.hasOwnProperty.call(rates, cpt);
-      const baseRate = hasCode ? rates[cpt] : null;
-
-      // Untimely filing check
-      if (filing === 'LATE') {
-        allowable = 0.0;
-        disposition = 'DENIED';
-        citation = `PAYER-RP-003, Paragraph 1.2; ${lob} Timely Filing Limit (${limitDays} days) Exceeded (CARC CO-29)`;
-        notes.push(`Untimely submission beyond ${limitDays}-day filing window.`);
-      } else if (cpt === '99000') {
-        allowable = 0.0;
-        disposition = 'DENIED';
-        citation = 'PAYER-RP-018, Paragraph 5.1; Incidental Specimen Handling Bundled (CARC CO-97)';
-        notes.push('Service is incidental and bundled into primary procedure.');
-      } else if (baseRate === null) {
-        allowable = 0.0;
-        disposition = 'DENIED';
-        citation = `${schedule.contract_id}: Procedure code not contracted (CARC CO-16)`;
-        notes.push(`CPT ${cpt} not found on contracted fee schedule.`);
-      } else {
-        allowable = baseRate;
-        citation = `${schedule.contract_id}, Section 3.1: Professional Fee Schedule Exhibit A Rate`;
-
-        // Modifier adjustments (mirrors Python FeeScheduleCalculator & MPPRModifierEvaluator)
-        if (mod === '51') {
-          if (isSurgicalCpt(cpt)) {
-            allowable = Math.round(baseRate * 0.5 * 100) / 100;
-            citation = 'PAYER-RP-042, Paragraph 4.1; MPPR 50% Secondary Surgical Discount';
-            notes.push('50% Multiple Procedure Reduction applied to qualifying surgical procedure.');
-          } else {
-            notes.push('Modifier -51 MPPR applies only to qualifying multiple surgical procedures; E&M/non-surgical paid at 100%.');
-          }
-        } else if (mod === '26' || mod === 'TC') {
-          const splitKey = `${cpt}-${mod}`;
-          if (Object.prototype.hasOwnProperty.call(rates, splitKey)) {
-            allowable = rates[splitKey];
-            citation = `${schedule.contract_id}, Section 6.4: Diagnostic Split Schedule (Modifier ${mod})`;
-            notes.push(mod === '26' ? 'Reimbursed professional component from contract schedule.' : 'Reimbursed technical component from contract schedule.');
-          } else {
-            notes.push(`No contracted -${mod} component schedule exists for CPT ${cpt}; priced at global schedule rate.`);
-          }
-        } else if (mod === '25') {
-          citation = 'PAYER-RP-109, Paragraph 3.2; Separately Identifiable E&M with Modifier 25';
-          notes.push('Modifier 25 validated for distinct service.');
-        }
+      if (lob !== lastSimLob) {
+        lastSimLob = lob;
+        const limitDays = schedule.timely_limit_days;
+        const timelyOpt = document.getElementById('simFilingTimelyOpt');
+        const lateOpt = document.getElementById('simFilingLateOpt');
+        if (timelyOpt) timelyOpt.textContent = `Timely (Within ${limitDays} Days)`;
+        if (lateOpt) lateOpt.textContent = `Untimely (> ${limitDays} Days Post-Service)`;
       }
 
+      const { allowable, disposition, citation, notes } = evaluateSimulation({ lob, cpt, mod, filing, schedule });
       const isPaid = disposition === 'PAID';
       const badgeClass = isPaid ? 'badge-success' : 'badge-danger';
 
@@ -1035,23 +1186,11 @@ Output: {
     }
     runSimulation();
 
-    // Filter Claims in Verification Tab
     function filterClaims() {
       const val = document.getElementById('filterLob').value;
       document.querySelectorAll('#claimsTableBody tr').forEach(r => {
-        if (val === 'ALL' || r.getAttribute('data-lob') === val) {
-          r.style.display = '';
-        } else {
-          r.style.display = 'none';
-        }
+        r.style.display = (val === 'ALL' || r.getAttribute('data-lob') === val) ? '' : 'none';
       });
-    }
-
-    // Show Chain of Thought
-    function showCot(claimId, text) {
-      document.getElementById('cotDisplay').style.display = 'block';
-      document.getElementById('cotTitle').innerText = 'Chain of Thought Audit Trail: ' + claimId;
-      document.getElementById('cotText').innerText = text;
     }
 
     // Interactive Load Remediation Simulator
@@ -1129,12 +1268,7 @@ Output: {
       document.getElementById('cogPayload').innerText = item.payload;
     }
 
-    // Consolidated Claim EDI & JSON Repository
-    const claimsRepository = {
-      '837p': {
-        rawFile: 'sample_837p_professional.x12',
-        ediFormat: '837P (005010X222A1)',
-        rawText: `ISA*00*          *00*          *ZZ*SUBMITTER1     *ZZ*PRICINGHUB     *260115*1200*^*00501*000000001*0*P*:~
+    const SAMPLE_837P_X12 = `ISA*00*          *00*          *ZZ*SUBMITTER1     *ZZ*PRICINGHUB     *260115*1200*^*00501*000000001*0*P*:~
 GS*HC*SUBMITTER1*PRICINGHUB*20260115*1200*1*X*005010X222A1~
 ST*837*0001*005010X222A1~
 BHT*0019*00*CLM-COMM-PROF-001*20260115*1200*CH~
@@ -1150,7 +1284,14 @@ SV1*HC:99214*250.00*UN*1***1~
 DTP*472*D8*20260115~
 SE*13*0001~
 GE*1*1~
-IEA*1*000000001~`
+IEA*1*000000001~`;
+
+    // Consolidated Claim EDI & JSON Repository
+    const claimsRepository = {
+      '837p': {
+        rawFile: 'sample_837p_professional.x12',
+        ediFormat: '837P (005010X222A1)',
+        rawText: SAMPLE_837P_X12
       },
       '837i': {
         rawFile: 'sample_837i_facility.x12',
@@ -1192,23 +1333,7 @@ IEA*1*000000003~`
       'CLM-COMM-PROF-001': {
         rawFile: 'CLM-COMM-PROF-001.x12',
         ediFormat: '837P Professional (Commercial)',
-        rawText: `ISA*00*          *00*          *ZZ*SUBMITTER1     *ZZ*PRICINGHUB     *260115*1200*^*00501*000000001*0*P*:~
-GS*HC*SUBMITTER1*PRICINGHUB*20260115*1200*1*X*005010X222A1~
-ST*837*0001*005010X222A1~
-BHT*0019*00*CLM-COMM-PROF-001*20260115*1200*CH~
-NM1*41*2*REGIONAL MEDICAL GROUP*****XX*1982730192~
-NM1*40*2*PRICING HUB COMMERCIAL*****46*PAYER001~
-HL*1**20*1~
-HL*2*1*22*0~
-NM1*IL*1*MEMBER*ONE****MI*MEM-COMM-001~
-CLM*CLM-COMM-PROF-001*250.00***11:B:1*Y*A*Y*Y~
-HI*BK:I10*BF:E119~
-LX*1~
-SV1*HC:99214*250.00*UN*1***1~
-DTP*472*D8*20260115~
-SE*13*0001~
-GE*1*1~
-IEA*1*000000001~`
+        rawText: SAMPLE_837P_X12
       },
       'CLM-COMM-PROF-006': {
         rawFile: 'CLM-COMM-PROF-006.x12',
@@ -1328,26 +1453,24 @@ IEA*1*000000081~`
     };
 
     function loadClaimItem(key, doScroll) {
-      const claim = claimsRepository[key] || claimsRepository['837p'];
-      const rawBox = document.getElementById('rawX12Input');
-      const badge = document.getElementById('ediFormatBadge');
-      const fileLabel = document.getElementById('claimRawFileLabel');
       const sel = document.getElementById('claimSelect');
-
       if (sel) sel.value = key;
-      if (claim) {
+
+      if (key !== 'custom') {
+        const claim = claimsRepository[key] || claimsRepository['837p'];
+        const rawBox = document.getElementById('rawX12Input');
+        const badge = document.getElementById('ediFormatBadge');
+        const fileLabel = document.getElementById('claimRawFileLabel');
         if (rawBox) rawBox.value = claim.rawText;
         if (badge) badge.innerText = claim.ediFormat;
         if (fileLabel) fileLabel.innerText = claim.rawFile;
       }
 
-      // Highlight active table row in claims table
       document.querySelectorAll('#claimsTableBody .clickable-row').forEach(r => r.classList.remove('active-row'));
       const row = document.getElementById('row-' + key);
       if (row) row.classList.add('active-row');
 
-      convertCurrentX12ToJson();
-      adjudicateCurrentClaim();
+      adjudicateCurrentClaim(false);
 
       if (doScroll) {
         const viewer = document.getElementById('claimInspectorViewer');
@@ -1357,13 +1480,13 @@ IEA*1*000000081~`
 
     function convertCurrentX12ToJson() {
       const rawBox = document.getElementById('rawX12Input');
-      if (!rawBox) return;
+      if (!rawBox) return null;
       const model = parseX12ToModel(rawBox.value);
       const jsonOutput = document.getElementById('convertedJsonOutput');
       if (jsonOutput) jsonOutput.value = JSON.stringify(model, null, 2);
+      return model;
     }
 
-    // Client-Side ANSI ASC X12 Loop Parser
     function parseX12ToModel(rawText) {
       const segDelim = rawText.includes('~') ? '~' : '\n';
       const lines = rawText.split(segDelim).map(s => s.trim()).filter(Boolean);
@@ -1377,17 +1500,9 @@ IEA*1*000000081~`
       let drg = null;
       let filingDate = '2026-02-01';
       let claimServiceDate = '2026-01-15';
-      let serviceLines = [];
+      const serviceLines = [];
 
-      function formatX12Date(raw) {
-        const token = String(raw || '').split('-')[0].trim();
-        if (/^\d{8}$/.test(token)) {
-          return `${token.slice(0, 4)}-${token.slice(4, 6)}-${token.slice(6, 8)}`;
-        }
-        return null;
-      }
-
-      lines.forEach(seg => {
+      for (const seg of lines) {
         const p = seg.split('*');
         const tag = (p[0] || '').toUpperCase();
         if (tag === 'ST') {
@@ -1400,11 +1515,10 @@ IEA*1*000000081~`
           if (dt) filingDate = dt;
         } else if (tag === 'NM1') {
           if (p[1] === '41' && p[9]) billingNpi = p[9];
-          if (p[1] === '40') {
+          else if (p[1] === '40') {
             const inferred = inferLobFromString(p[3]);
             if (inferred) lob = inferred;
-          }
-          if (p[1] === 'IL' && p[9]) {
+          } else if (p[1] === 'IL' && p[9]) {
             memberId = p[9];
             const inferred = inferLobFromString(memberId);
             if (inferred) lob = inferred;
@@ -1413,55 +1527,42 @@ IEA*1*000000081~`
           if (p[1]) claimId = p[1];
           if (p[2]) totalBilled = parseFloat(p[2]) || 0.0;
         } else if (tag === 'HI') {
-          p.slice(1).forEach(item => {
-            if (item.includes(':')) {
-              const idx = item.indexOf(':');
-              const q = item.slice(0, idx).toUpperCase();
-              const c = item.slice(idx + 1);
-              if (q === 'BK' || q === 'ABK') diag = c;
-              else if (q === 'DR') drg = c;
-            }
-          });
+          for (const item of p.slice(1)) {
+            const idx = item.indexOf(':');
+            if (idx === -1) continue;
+            const q = item.slice(0, idx).toUpperCase();
+            const c = item.slice(idx + 1);
+            if (q === 'BK' || q === 'ABK') diag = c;
+            else if (q === 'DR') drg = c;
+          }
         } else if (tag === 'DTP') {
-          const qual = p[1] || '';
           const dt = formatX12Date(p[3]);
-          if (dt) {
-            if (qual === '472') {
-              if (serviceLines.length > 0) {
-                serviceLines[serviceLines.length - 1].service_date = dt;
-              } else {
-                claimServiceDate = dt;
-              }
-            } else if (qual === '435') {
-              claimServiceDate = dt;
-            }
+          if (!dt) continue;
+          if (p[1] === '472') {
+            if (serviceLines.length > 0) serviceLines[serviceLines.length - 1].service_date = dt;
+            else claimServiceDate = dt;
+          } else if (p[1] === '435') {
+            claimServiceDate = dt;
           }
         } else if (tag === 'SV1') {
           const comp = (p[1] || '').split(':');
-          const proc = comp[1] || '99214';
-          const charge = parseFloat(p[2]) || 0.0;
-          const units = parseFloat(p[4]) || 1.0;
           serviceLines.push({
             line_number: serviceLines.length + 1,
-            procedure_code: proc,
-            billed_amount: charge,
-            units: units,
+            procedure_code: comp[1] || '99214',
+            billed_amount: parseFloat(p[2]) || 0.0,
+            units: parseFloat(p[4]) || 1.0,
             modifiers: comp.slice(2).filter(Boolean),
             service_date: claimServiceDate
           });
         } else if (tag === 'SV2') {
-          const revCode = p[1] || '0110';
           const comp = (p[2] || '').split(':');
-          const proc = comp[1] || '0001';
-          const charge = parseFloat(p[3]) || 0.0;
-          const units = parseFloat(p[5]) || 1.0;
           serviceLines.push({
             line_number: serviceLines.length + 1,
-            procedure_code: proc,
-            revenue_code: revCode,
+            procedure_code: comp[1] || '0001',
+            revenue_code: p[1] || '0110',
             drg_code: drg,
-            billed_amount: charge,
-            units: units,
+            billed_amount: parseFloat(p[3]) || 0.0,
+            units: parseFloat(p[5]) || 1.0,
             modifiers: [],
             service_date: claimServiceDate
           });
@@ -1476,7 +1577,7 @@ IEA*1*000000081~`
             service_date: claimServiceDate
           });
         }
-      });
+      }
 
       return {
         claim_id: claimId,
@@ -1492,158 +1593,524 @@ IEA*1*000000081~`
       };
     }
 
-    function adjudicateCurrentClaim(doScroll = false) {
-      const btn = document.getElementById('adjudicateClaimBtn');
-      if (btn) {
-        btn.innerText = 'Evaluating Engine...';
+    function detectScopeExclusion(model, rawText) {
+      if (model.claim_type === 'DENTAL' || rawText.includes('X224') || rawText.includes('SV3')) {
+        return { exclType: 'DENTAL (837D / CDT)', defaultProc: 'D0120' };
+      }
+      if (model.claim_type === 'VISION' || rawText.includes('V2020')) {
+        return { exclType: 'VISION', defaultProc: 'Excluded Code' };
+      }
+      if (model.claim_type === 'PHARMACY' || rawText.includes('NCPDP')) {
+        return { exclType: 'PHARMACY (NCPDP)', defaultProc: 'Excluded Code' };
+      }
+      return null;
+    }
+
+    function evaluateTimelyFiling(model, claimLines, limitDays) {
+      const filingDt = parseIsoDateStrict(model.filing_date);
+      let earliestSvcDt = null;
+      let dateParseError = null;
+      for (const ln of claimLines) {
+        const dt = parseIsoDateStrict(ln.service_date);
+        if (!dt) {
+          dateParseError = `Invalid service date '${ln.service_date}'`;
+          break;
+        }
+        if (!earliestSvcDt || dt < earliestSvcDt) earliestSvcDt = dt;
+      }
+      if (!filingDt) dateParseError = `Invalid filing date '${model.filing_date}'`;
+      if (dateParseError) {
+        return { isTimely: false, timelyMsg: `${dateParseError} (fail-closed timely filing check).` };
+      }
+      const diffDays = Math.floor((filingDt - earliestSvcDt) / 86400000);
+      if (diffDays > limitDays) {
+        return {
+          isTimely: false,
+          timelyMsg: `Claim filed ${diffDays} days after service (limit: ${limitDays} days).`
+        };
+      }
+      return { isTimely: true, timelyMsg: '' };
+    }
+
+    function buildSurgicalLinesByDate(claimLines) {
+      const byDate = new Map();
+      for (const ln of claimLines) {
+        if (!isSurgicalCpt(ln.procedure_code)) continue;
+        let lineNums = byDate.get(ln.service_date);
+        if (!lineNums) {
+          lineNums = new Set();
+          byDate.set(ln.service_date, lineNums);
+        }
+        lineNums.add(ln.line_number);
+      }
+      return byDate;
+    }
+
+    function buildMpprMap(claimLines, rates) {
+      const surgicalLines = claimLines.filter(
+        ln => isSurgicalCpt(ln.procedure_code) && hasOwn(rates, ln.procedure_code) && rates[ln.procedure_code] > 0
+      );
+      const mpprMap = {};
+      if (surgicalLines.length <= 1) return mpprMap;
+
+      const mod51Nums = new Set(
+        surgicalLines.filter(ln => (ln.modifiers || []).includes('51')).map(ln => ln.line_number)
+      );
+      if (mod51Nums.size > 0) {
+        let secRank = 2;
+        for (const ln of surgicalLines) {
+          const base = rates[ln.procedure_code];
+          const units = ln.units || 1.0;
+          const isSec = mod51Nums.has(ln.line_number);
+          const pct = isSec ? 0.50 : 1.00;
+          mpprMap[ln.line_number] = {
+            isMppr: isSec,
+            rank: isSec ? secRank++ : 1,
+            pct,
+            allowable: roundCents(base * units * pct)
+          };
+        }
+        return mpprMap;
       }
 
-      // 1. Sync raw X12 to structured JSON right pane
-      convertCurrentX12ToJson();
+      const sorted = [...surgicalLines].sort((a, b) => (rates[b.procedure_code] || 0) - (rates[a.procedure_code] || 0));
+      sorted.forEach((ln, idx) => {
+        const base = rates[ln.procedure_code];
+        const units = ln.units || 1.0;
+        const pct = idx === 0 ? 1.00 : 0.50;
+        mpprMap[ln.line_number] = {
+          isMppr: idx > 0,
+          rank: idx + 1,
+          pct,
+          allowable: roundCents(base * units * pct)
+        };
+      });
+      return mpprMap;
+    }
+
+    function priceClaimLine(ln, model, contract, { effStart, effEnd, mpprMap, surgicalLinesByDate, drgPriced }) {
+      const rates = contract.fee_schedule;
+      const svcDt = parseIsoDateStrict(ln.service_date);
+      const proc = ln.procedure_code || '';
+      const mods = ln.modifiers || [];
+      const modsLabel = mods.join(', ') || 'None';
+      const units = ln.units || 1.0;
+
+      if (!svcDt || svcDt < effStart || svcDt > effEnd) {
+        return {
+          allowable: 0.0,
+          audit: [`Line ${ln.line_number}: Service date ${ln.service_date} outside contract window (${contract.effective_start} to ${contract.effective_end}). Denied CO-16.`],
+          item: {
+            line: ln.line_number, dos: ln.service_date, proc: proc || ln.revenue_code || 'N/A',
+            desc: 'Outside Contract Effective Dates', mods: modsLabel, units,
+            billed: ln.billed_amount, rule: 'Outside Contract Effective Window',
+            allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
+          }
+        };
+      }
+
+      if (proc === '99000') {
+        return {
+          allowable: 0.0,
+          methodology: 'BUNDLED_PACKAGE',
+          audit: [`Line ${ln.line_number} (99000): Bundled under PAYER-RP-018, Paragraph 5.1 (CARC CO-97, $0.00).`],
+          item: {
+            line: ln.line_number, dos: ln.service_date, proc, desc: 'Specimen Handling & Transport',
+            mods: modsLabel, units, billed: ln.billed_amount,
+            rule: 'Bundled Incidental Code (CARC CO-97)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-97)'
+          }
+        };
+      }
+
+      if (EM_CPTS.has(proc) && !mods.includes('25')) {
+        const sameDaySurg = surgicalLinesByDate.get(ln.service_date);
+        const hasSameDaySurg = Boolean(sameDaySurg) && (sameDaySurg.size > 1 || !sameDaySurg.has(ln.line_number));
+        if (hasSameDaySurg) {
+          return {
+            allowable: 0.0,
+            audit: [`Line ${ln.line_number} (${proc}): Same-day E&M billed with surgical procedure without Modifier -25 (PAYER-RP-109). Denied CO-16.`],
+            item: {
+              line: ln.line_number, dos: ln.service_date, proc, desc: 'Office Visit (Missing Mod-25)',
+              mods: modsLabel, units, billed: ln.billed_amount,
+              rule: 'PAYER-RP-109 Missing Modifier -25 (CO-16)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
+            }
+          };
+        }
+      }
+
+      const lineDrg = ln.drg_code || model.drg_code;
+      if (lineDrg && hasOwn(contract.drg_rules, lineDrg)) {
+        const drgRule = contract.drg_rules[lineDrg];
+        if (!drgPriced) {
+          const basePay = roundCents(drgRule.base_rate * drgRule.weight);
+          const isOutlier = model.total_billed_amount > drgRule.outlier_threshold;
+          const outlierPay = isOutlier ? roundCents((model.total_billed_amount - drgRule.outlier_threshold) * drgRule.outlier_rate) : 0.0;
+          const drgAllow = roundCents(basePay + outlierPay);
+          const audit = [`Line ${ln.line_number} (DRG ${lineDrg}): Base $${drgRule.base_rate.toFixed(2)} x Weight ${drgRule.weight} = $${basePay.toFixed(2)}.`];
+          if (isOutlier) {
+            audit.push(`Outlier add-on: ($${model.total_billed_amount.toFixed(2)} - $${drgRule.outlier_threshold.toFixed(2)}) x ${Math.round(drgRule.outlier_rate * 100)}% = $${outlierPay.toFixed(2)}.`);
+          }
+          return {
+            allowable: drgAllow,
+            methodology: 'DRG_CASE_RATE',
+            pricedDrg: true,
+            audit,
+            item: {
+              line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : proc,
+              desc: `${drgRule.desc} (DRG ${lineDrg})`, mods: `DRG ${lineDrg}`, units,
+              billed: ln.billed_amount, rule: isOutlier ? `MS-DRG ${lineDrg} + Outlier` : `MS-DRG ${lineDrg} Case Rate`,
+              allowable: drgAllow, discount: Math.max(0, ln.billed_amount - drgAllow), status: 'PAID'
+            }
+          };
+        }
+        return {
+          allowable: 0.0,
+          methodology: 'DRG_CASE_RATE',
+          audit: [`Line ${ln.line_number} (DRG ${lineDrg}): Included in primary DRG encounter case rate ($0.00 incremental).`],
+          item: {
+            line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : proc,
+            desc: `Included in DRG ${lineDrg} Global Case Rate`, mods: `DRG ${lineDrg}`, units,
+            billed: ln.billed_amount, rule: 'Included in Encounter DRG Case Rate',
+            allowable: 0.0, discount: ln.billed_amount, status: 'PAID'
+          }
+        };
+      }
+
+      if (ln.revenue_code) {
+        const pocMatch = contract.poc_rules.find(r => ln.revenue_code.startsWith(r.prefix));
+        if (pocMatch) {
+          const pocAllow = roundCents(ln.billed_amount * pocMatch.pct);
+          const pctWhole = Math.round(pocMatch.pct * 100);
+          return {
+            allowable: pocAllow,
+            methodology: 'PERCENT_OF_CHARGES',
+            audit: [`Line ${ln.line_number} (Rev ${ln.revenue_code}): ${pocMatch.category} at ${pctWhole}% of $${ln.billed_amount.toFixed(2)} = $${pocAllow.toFixed(2)}.`],
+            item: {
+              line: ln.line_number, dos: ln.service_date, proc: `Rev ${ln.revenue_code}`,
+              desc: pocMatch.category, mods: modsLabel, units,
+              billed: ln.billed_amount, rule: `Percent of Charges (${pctWhole}%)`,
+              allowable: pocAllow, discount: Math.max(0, ln.billed_amount - pocAllow), status: 'PAID'
+            }
+          };
+        }
+        if (hasOwn(contract.per_diem_rates, ln.revenue_code)) {
+          const daily = contract.per_diem_rates[ln.revenue_code];
+          const pdAllow = roundCents(daily * units);
+          return {
+            allowable: pdAllow,
+            methodology: 'PER_DIEM',
+            audit: [`Line ${ln.line_number} (Rev ${ln.revenue_code}): Per Diem $${daily.toFixed(2)} x ${units} units = $${pdAllow.toFixed(2)}.`],
+            item: {
+              line: ln.line_number, dos: ln.service_date, proc: `Rev ${ln.revenue_code}`,
+              desc: 'Inpatient Per Diem Accommodation', mods: modsLabel, units,
+              billed: ln.billed_amount, rule: `Per Diem ($${daily.toFixed(2)}/day)`,
+              allowable: pdAllow, discount: Math.max(0, ln.billed_amount - pdAllow), status: 'PAID'
+            }
+          };
+        }
+      }
+
+      const mInfo = mpprMap[ln.line_number];
+      if (mInfo && mInfo.isMppr) {
+        const base = rates[proc];
+        const pctWhole = Math.round(mInfo.pct * 100);
+        return {
+          allowable: mInfo.allowable,
+          methodology: 'MPPR_SURGICAL',
+          audit: [`Line ${ln.line_number} (${proc} MPPR Rank ${mInfo.rank}): $${base.toFixed(2)} x ${units} units x ${pctWhole}% = $${mInfo.allowable.toFixed(2)}.`],
+          item: {
+            line: ln.line_number, dos: ln.service_date, proc,
+            desc: CPT_DESCRIPTIONS[proc] || 'Surgical Procedure',
+            mods: modsLabel, units, billed: ln.billed_amount,
+            rule: `MPPR ${pctWhole}% Secondary Surgical Reduction`,
+            allowable: mInfo.allowable, discount: Math.max(0, ln.billed_amount - mInfo.allowable), status: 'PAID (MPPR 50%)'
+          }
+        };
+      }
+
+      let codeKey = proc;
+      if (mods.includes('26') && hasOwn(rates, `${proc}-26`)) codeKey = `${proc}-26`;
+      else if (mods.includes('TC') && hasOwn(rates, `${proc}-TC`)) codeKey = `${proc}-TC`;
+
+      const base = hasOwn(rates, codeKey) ? rates[codeKey] : null;
+      if (base === null) {
+        return {
+          allowable: 0.0,
+          audit: [`Line ${ln.line_number} (${proc}): Procedure code not found on ${contract.contract_id} rate card. Denied CO-16.`],
+          item: {
+            line: ln.line_number, dos: ln.service_date, proc, desc: 'Uncontracted Procedure',
+            mods: modsLabel, units, billed: ln.billed_amount,
+            rule: 'Procedure Not Contracted (CARC CO-16)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
+          }
+        };
+      }
+
+      const lineAllow = roundCents(base * units);
+      const modText = mods.length > 0 ? ` (Modifiers: ${modsLabel})` : '';
+      let ruleLabel = 'Contracted Fee Schedule Rate';
+      if (mods.includes('25')) ruleLabel = 'Fee Schedule (Modifier 25 Validated)';
+      else if (codeKey !== proc) ruleLabel = `Diagnostic Split (${codeKey})`;
+
+      return {
+        allowable: lineAllow,
+        methodology: 'FEE_SCHEDULE',
+        audit: [`Line ${ln.line_number} (${proc}${modText}): Contracted fee $${base.toFixed(2)} x ${units} units = $${lineAllow.toFixed(2)}.`],
+        item: {
+          line: ln.line_number, dos: ln.service_date, proc,
+          desc: CPT_DESCRIPTIONS[proc] || 'Medical Procedure',
+          mods: modsLabel, units, billed: ln.billed_amount,
+          rule: ruleLabel, allowable: lineAllow, discount: Math.max(0, ln.billed_amount - lineAllow), status: 'PAID'
+        }
+      };
+    }
+
+    function selectPrimaryMethodology(usedMethodologies, contractId) {
+      const order = [
+        ['DRG_CASE_RATE', `${contractId}, Inpatient DRG Case Rate Schedule.`],
+        ['MPPR_SURGICAL', `${contractId}, Section 5.1 & Policy PAYER-RP-042, Paragraph 4.1: Multiple Procedure Payment Reduction (MPPR).`],
+        ['PERCENT_OF_CHARGES', `${contractId}, Section 3.2: Percent of Billed Charges.`],
+        ['PER_DIEM', `${contractId}, Per Diem Facility Schedule.`]
+      ];
+      for (const [method, citation] of order) {
+        if (usedMethodologies.has(method)) return { methodology: method, citation };
+      }
+      return { methodology: 'FEE_SCHEDULE', citation: `${contractId}, Section 3.1: Contracted Fee Schedule.` };
+    }
+
+    function adjudicateClaimModel(model, contract) {
+      const claimLines = model.lines || [];
+      if (claimLines.length === 0) {
+        return {
+          allowable: 0.0,
+          disposition: 'DENIED',
+          methodology: 'FEE_SCHEDULE',
+          citation: `${contract.contract_id}: Claim contains no billable service lines (CARC CO-16).`,
+          explanation: 'Claim failed validation because no service lines (SV1/SV2) were parsed from the X12 payload. Engine fails closed with $0.00 allowable.',
+          cotAudit: [
+            '1. Zero billable service lines found in X12 claim payload.',
+            '2. Fail-closed validation triggered: DENIED (CARC CO-16), Allowable $0.00.'
+          ],
+          lineItems: []
+        };
+      }
+
+      const { isTimely, timelyMsg } = evaluateTimelyFiling(model, claimLines, contract.timely_limit_days);
+      if (!isTimely) {
+        return {
+          allowable: 0.0,
+          disposition: 'DENIED',
+          methodology: 'FEE_SCHEDULE',
+          citation: `${contract.contract_id} & Policy PAYER-RP-003, Paragraph 1.2: Timely Filing Limit Exceeded (CARC CO-29).`,
+          explanation: `${timelyMsg} Claim denied under CARC CO-29 with $0.00 allowable.`,
+          cotAudit: [
+            `1. Timely filing check failed: ${timelyMsg}`,
+            `2. Policy PAYER-RP-003, Paragraph 1.2 applied (${model.line_of_business} limit: ${contract.timely_limit_days} days). Denied CO-29.`
+          ],
+          lineItems: claimLines.map(ln => ({
+            line: ln.line_number, dos: ln.service_date, proc: ln.procedure_code || ln.revenue_code || 'N/A',
+            desc: 'Untimely Claim Line', mods: (ln.modifiers || []).join(', ') || 'None', units: ln.units || 1,
+            billed: ln.billed_amount, rule: `Timely Filing Denial (>${contract.timely_limit_days} Days)`,
+            allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-29)'
+          }))
+        };
+      }
+
+      if (model.claim_type === 'FACILITY' && model.total_billed_amount > 100000.0) {
+        return {
+          allowable: 0.0,
+          disposition: 'SUSPENDED',
+          methodology: model.drg_code ? 'DRG_CASE_RATE' : 'FEE_SCHEDULE',
+          citation: 'High Dollar Clinical Review Policy (> $100,000 threshold)',
+          explanation: `Total facility billed charges (${formatUsd(model.total_billed_amount)}) exceed the $100,000.00 high-dollar threshold. Claim suspended for manual clinician itemized review with $0.00 interim allowable.`,
+          cotAudit: [
+            `1. Facility total billed $${model.total_billed_amount.toFixed(2)} > $100,000.00 review threshold.`,
+            '2. High Dollar Clinical Review Policy triggered: Disposition SUSPENDED, Allowable $0.00.'
+          ],
+          lineItems: claimLines.map(ln => ({
+            line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : (ln.procedure_code || '0001'),
+            desc: model.drg_code ? `Inpatient High-Dollar Stay (DRG ${model.drg_code})` : 'High-Dollar Facility Service',
+            mods: model.drg_code ? `DRG ${model.drg_code}` : 'None', units: ln.units || 1,
+            billed: ln.billed_amount, rule: 'High-Dollar Clinical Review Suspension (> $100k)',
+            allowable: 0.0, discount: 0.0, status: 'SUSPENDED'
+          }))
+        };
+      }
+
+      const mpprMap = buildMpprMap(claimLines, contract.fee_schedule);
+      const surgicalLinesByDate = buildSurgicalLinesByDate(claimLines);
+      const effStart = parseIsoDateStrict(contract.effective_start);
+      const effEnd = parseIsoDateStrict(contract.effective_end);
+      const usedMethodologies = new Set();
+      const cotAudit = [];
+      const lineItems = [];
+      let allowable = 0.0;
+      let drgPriced = false;
+
+      for (const ln of claimLines) {
+        const res = priceClaimLine(ln, model, contract, {
+          effStart, effEnd, mpprMap, surgicalLinesByDate, drgPriced
+        });
+        if (res.methodology) usedMethodologies.add(res.methodology);
+        if (res.pricedDrg) drgPriced = true;
+        allowable = roundCents(allowable + res.allowable);
+        cotAudit.push(...res.audit);
+        lineItems.push(res.item);
+      }
+
+      const allDenied = lineItems.every(i => i.status.startsWith('DENIED'));
+      const disposition = allDenied ? 'DENIED' : 'PAID';
+      const { methodology, citation } = selectPrimaryMethodology(usedMethodologies, contract.contract_id);
+      const explanation = `Claim ${model.claim_id} (${model.line_of_business} ${model.claim_type}) adjudicated under ${contract.contract_id} using ${methodology}. Calculated allowable: ${formatUsd(allowable)} across ${lineItems.length} service line(s); disposition: ${disposition}.`;
+
+      return { allowable, disposition, methodology, citation, explanation, cotAudit, lineItems };
+    }
+
+    function renderAdjudicationPanel(vm) {
+      const stepsHtml = vm.steps.map(step => `
+        <div class="stepper-step ${step.stepClass || ''}"${step.style ? ` style="${step.style}"` : ''}>
+          <div class="step-num"><span>${step.stage}</span> <span class="badge ${step.badgeClass}">${step.badgeText}</span></div>
+          <div class="step-title">${step.title}</div>
+          <div class="step-detail">${step.detail}</div>
+        </div>
+      `).join('');
+
+      const kpisHtml = vm.kpis.map(kpi => `
+        <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
+          <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">${kpi.label}</div>
+          <div style="font-size: ${kpi.fontSize || '20px'}; font-weight: 700;${kpi.color ? ` color: ${kpi.color};` : ''} margin-top: 4px;">${kpi.value}</div>
+        </div>
+      `).join('');
+
+      const headerColsHtml = vm.columns.map(col => `<th>${col}</th>`).join('');
+      return `
+        <div class="adjudication-stepper">${stepsHtml}</div>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <div>
+            <span style="font-weight: 700; font-size: 15px; color: ${vm.accentColor};">${vm.outcomeTitle}</span>
+            <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">${vm.headerMetaHtml}</div>
+          </div>
+          <span class="badge ${vm.badgeClass}" style="font-size: 12px; padding: 4px 10px;">${vm.badgeText}</span>
+        </div>
+        <div class="adj-explanation-box ${vm.explanationClass}">
+          <strong>Adjudication Summary &amp; Operational Rationale:</strong><br>
+          ${vm.explanationHtml}
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">${kpisHtml}</div>
+        <div style="margin-bottom: 14px;">
+          <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">${vm.tableTitle}</div>
+          <table class="adj-item-table">
+            <thead><tr>${headerColsHtml}</tr></thead>
+            <tbody>${vm.rowsHtml}</tbody>
+          </table>
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+          <strong style="color: var(--text-main);">${vm.citationLabel}:</strong> ${vm.citationHtml}
+        </div>
+        <div class="audit-box"><strong>${vm.auditTitle}:</strong>\n${vm.auditLinesHtml}</div>
+      `;
+    }
+
+    let evalOutlineTimer = null;
+    let evalBtnTimer = null;
+
+    function applyAdjudicationFeedback(evalBox, btn, { outlineColor, outlineMs, btnLabel, btnColor, doScroll }) {
+      if (evalBox) {
+        evalBox.style.outline = `2px solid ${outlineColor}`;
+        if (evalOutlineTimer) clearTimeout(evalOutlineTimer);
+        evalOutlineTimer = setTimeout(() => { evalBox.style.outline = '1px solid var(--border)'; }, outlineMs);
+      }
+      if (btn) {
+        btn.innerText = btnLabel;
+        btn.style.borderColor = btnColor;
+        btn.style.color = btnColor;
+        if (evalBtnTimer) clearTimeout(evalBtnTimer);
+        evalBtnTimer = setTimeout(() => {
+          btn.innerText = 'Adjudicate Claim';
+          btn.style.borderColor = '';
+          btn.style.color = '';
+        }, 2000);
+      }
+      if (doScroll && evalBox) {
+        evalBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    function adjudicateCurrentClaim(doScroll = false) {
+      const btn = document.getElementById('adjudicateClaimBtn');
+      if (btn) btn.innerText = 'Evaluating Engine...';
 
       const rawBox = document.getElementById('rawX12Input');
       if (!rawBox) return;
-      const model = parseX12ToModel(rawBox.value);
+      const model = convertCurrentX12ToJson();
       const evalBox = document.getElementById('claimEvalPanel');
       const scopeBadge = document.getElementById('claimScopeBadge');
       const rawText = rawBox.value || '';
 
-      // Scope Enforcement Gate: reject Dental, Vision, or Pharmacy
-      const isDental = model.claim_type === 'DENTAL' || rawText.includes('X224') || rawText.includes('SV3');
-      const isVision = model.claim_type === 'VISION' || rawText.includes('V2020');
-      const isPharmacy = model.claim_type === 'PHARMACY' || rawText.includes('NCPDP');
-      const isExcluded = isDental || isVision || isPharmacy;
-
-      if (isExcluded) {
-        const exclType = isDental ? 'DENTAL (837D / CDT)' : (isVision ? 'VISION' : 'PHARMACY (NCPDP)');
-        const firstProc = (model.lines && model.lines[0] && model.lines[0].procedure_code) || (isDental ? 'D0120' : 'Excluded Code');
+      const exclusion = detectScopeExclusion(model, rawText);
+      if (exclusion) {
+        const firstProc = (model.lines && model.lines[0] && model.lines[0].procedure_code) || exclusion.defaultProc;
         const safeClaimId = escapeHtml(model.claim_id);
         const safeNpi = escapeHtml(model.billing_provider_npi);
-        const safeExclType = escapeHtml(exclType);
+        const safeExclType = escapeHtml(exclusion.exclType);
         const safeFirstProc = escapeHtml(firstProc);
-        const rejectedRows = (model.lines && model.lines.length > 0 ? model.lines : [{
+        const linesToRender = (model.lines && model.lines.length > 0) ? model.lines : [{
           line_number: 1, service_date: '2026-01-15', procedure_code: firstProc, units: 1.0, billed_amount: model.total_billed_amount
-        }]).map(ln => `
-                  <tr>
-                    <td><strong>${escapeHtml(ln.line_number)}</strong></td>
-                    <td>${escapeHtml(ln.service_date || '2026-01-15')}</td>
-                    <td><code>${escapeHtml(ln.procedure_code)}</code> Excluded Ancillary Service</td>
-                    <td>None</td>
-                    <td>${escapeHtml(ln.units || 1.0)}</td>
-                    <td>$${(Number(ln.billed_amount) || 0).toFixed(2)}</td>
-                    <td>Scope Enforcement Gate Rejection</td>
-                    <td style="color: #DC2626; font-weight: 700;">$0.00</td>
-                    <td><span class="badge badge-danger">REJECTED (CO-16)</span></td>
-                  </tr>
-                `).join('');
+        }];
+        const rejectedRows = linesToRender.map(ln => `
+          <tr>
+            <td><strong>${escapeHtml(ln.line_number)}</strong></td>
+            <td>${escapeHtml(ln.service_date || '2026-01-15')}</td>
+            <td><code>${escapeHtml(ln.procedure_code)}</code> Excluded Ancillary Service</td>
+            <td>None</td>
+            <td>${escapeHtml(ln.units || 1.0)}</td>
+            <td>$${(Number(ln.billed_amount) || 0).toFixed(2)}</td>
+            <td>Scope Enforcement Gate Rejection</td>
+            <td style="color: #DC2626; font-weight: 700;">$0.00</td>
+            <td><span class="badge badge-danger">REJECTED (CO-16)</span></td>
+          </tr>
+        `).join('');
 
         if (scopeBadge) {
           scopeBadge.className = 'badge badge-danger';
           scopeBadge.innerText = 'SCOPE ENFORCEMENT: REJECTED';
         }
         if (evalBox) {
-          evalBox.innerHTML = `
-            <div class="adjudication-stepper">
-              <div class="stepper-step">
-                <div class="step-num"><span>Stage 1: Ingestion</span> <span class="badge badge-success">COMPLETED</span></div>
-                <div class="step-title">EDI Loop De-segmentation</div>
-                <div class="step-detail">Raw X12 parsed: ST*837, NM1, CLM, and service lines extracted.</div>
-              </div>
-              <div class="stepper-step step-rejected">
-                <div class="step-num"><span>Stage 2: Scope Gate</span> <span class="badge badge-danger">INTERCEPTED</span></div>
-                <div class="step-title">Scope Enforcement Gate</div>
-                <div class="step-detail">Identified as ${safeExclType}. Mandate exclusion enforced.</div>
-              </div>
-              <div class="stepper-step" style="opacity: 0.6;">
-                <div class="step-num"><span>Stage 3: Contract Match</span> <span class="badge badge-neutral">BYPASSED</span></div>
-                <div class="step-title">Agreement Lookup</div>
-                <div class="step-detail">Bypassed prior to medical fee schedule lookup.</div>
-              </div>
-              <div class="stepper-step step-rejected">
-                <div class="step-num"><span>Stage 4: Outcome</span> <span class="badge badge-danger">REJECTED</span></div>
-                <div class="step-title">Clearinghouse Routing</div>
-                <div class="step-detail">Reason: REJECT_UNSUPPORTED_LOB_EXCLUSION (CO-16).</div>
-              </div>
-            </div>
-
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-              <div>
-                <span style="font-weight: 700; font-size: 15px; color: #DC2626;">ADJUDICATION OUTCOME: SCOPE ENFORCEMENT INTERCEPT &amp; REJECTION</span>
-                <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-                  Claim ID: <strong>${safeClaimId}</strong> | Provider NPI: <strong>${safeNpi}</strong> | Reason: <code>REJECT_UNSUPPORTED_LOB_EXCLUSION</code>
-                </div>
-              </div>
-              <span class="badge badge-danger" style="font-size: 12px; padding: 4px 10px;">REJECTED (CARC CO-16)</span>
-            </div>
-
-            <div class="adj-explanation-box rejected">
-              <strong>Adjudication Summary &amp; Operational Rationale:</strong><br>
-              The incoming transaction contains <strong>${safeExclType}</strong> procedure codes (${safeFirstProc}). In accordance with the Pricing Hub Operating Mandate (Section 1), Dental, Routine Vision, and Retail Pharmacy transactions are excluded from the medical/facility pricing engine and rejected under <strong>CARC CO-16</strong>.
-            </div>
-
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
-              <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-                <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Total Billed Charges</div>
-                <div style="font-size: 20px; font-weight: 700; margin-top: 4px;">$${model.total_billed_amount.toLocaleString('en-US', {minimumFractionDigits: 2})}</div>
-              </div>
-              <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-                <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Calculated Allowable</div>
-                <div style="font-size: 20px; font-weight: 700; color: #DC2626; margin-top: 4px;">$0.00</div>
-              </div>
-              <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-                <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Contractual Adjustment</div>
-                <div style="font-size: 20px; font-weight: 700; margin-top: 4px;">$0.00</div>
-              </div>
-              <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-                <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Pricing Methodology</div>
-                <div style="font-size: 13px; font-weight: 700; color: #DC2626; margin-top: 4px;">ANCILLARY_GATE_INTERCEPT</div>
-              </div>
-            </div>
-
-            <div style="margin-bottom: 14px;">
-              <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Service Line Evaluation Breakdown:</div>
-              <table class="adj-item-table">
-                <thead>
-                  <tr>
-                    <th>Line</th>
-                    <th>DOS</th>
-                    <th>Procedure / Description</th>
-                    <th>Modifiers</th>
-                    <th>Units</th>
-                    <th>Billed</th>
-                    <th>Adjudication Rule</th>
-                    <th>Allowable</th>
-                    <th>Disposition</th>
-                  </tr>
-                </thead>
-                <tbody>${rejectedRows}</tbody>
-              </table>
-            </div>
-
-            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-              <strong style="color: var(--text-main);">Governing Policy Citation:</strong> Pricing Hub Scope Operating Mandate, Section 1: Dental, Routine Vision, and Pharmacy transactions are intercepted and routed to specialized ancillary processors (CARC CO-16).
-            </div>
-            <div class="audit-box"><strong>Chain-of-Thought Gate Intercept Audit:</strong>
-1. Transaction identified as ${safeExclType} (procedure ${safeFirstProc}).
-2. Scope Enforcement Gate evaluated: ${safeExclType} is outside supported medical/facility scope.
-3. Transaction intercepted prior to fee schedule lookup. Returned reason code: REJECT_UNSUPPORTED_LOB_EXCLUSION.</div>
-          `;
-          evalBox.style.outline = '2px solid #DC2626';
-          setTimeout(() => { evalBox.style.outline = '1px solid var(--border)'; }, 1000);
+          evalBox.innerHTML = renderAdjudicationPanel({
+            steps: [
+              { stage: 'Stage 1: Ingestion', badgeClass: 'badge-success', badgeText: 'COMPLETED', title: 'EDI Loop De-segmentation', detail: 'Raw X12 parsed: ST*837, NM1, CLM, and service lines extracted.' },
+              { stage: 'Stage 2: Scope Gate', badgeClass: 'badge-danger', badgeText: 'INTERCEPTED', title: 'Scope Enforcement Gate', detail: `Identified as ${safeExclType}. Mandate exclusion enforced.`, stepClass: 'step-rejected' },
+              { stage: 'Stage 3: Contract Match', badgeClass: 'badge-neutral', badgeText: 'BYPASSED', title: 'Agreement Lookup', detail: 'Bypassed prior to medical fee schedule lookup.', style: 'opacity: 0.6;' },
+              { stage: 'Stage 4: Outcome', badgeClass: 'badge-danger', badgeText: 'REJECTED', title: 'Clearinghouse Routing', detail: 'Reason: REJECT_UNSUPPORTED_LOB_EXCLUSION (CO-16).', stepClass: 'step-rejected' }
+            ],
+            accentColor: '#DC2626',
+            outcomeTitle: 'ADJUDICATION OUTCOME: SCOPE ENFORCEMENT INTERCEPT &amp; REJECTION',
+            headerMetaHtml: `Claim ID: <strong>${safeClaimId}</strong> | Provider NPI: <strong>${safeNpi}</strong> | Reason: <code>REJECT_UNSUPPORTED_LOB_EXCLUSION</code>`,
+            badgeClass: 'badge-danger',
+            badgeText: 'REJECTED (CARC CO-16)',
+            explanationClass: 'rejected',
+            explanationHtml: `The incoming transaction contains <strong>${safeExclType}</strong> procedure codes (${safeFirstProc}). In accordance with the Pricing Hub Operating Mandate (Section 1), Dental, Routine Vision, and Retail Pharmacy transactions are excluded from the medical/facility pricing engine and rejected under <strong>CARC CO-16</strong>.`,
+            kpis: [
+              { label: 'Total Billed Charges', value: formatUsd(model.total_billed_amount) },
+              { label: 'Calculated Allowable', value: '$0.00', color: '#DC2626' },
+              { label: 'Contractual Adjustment', value: '$0.00' },
+              { label: 'Pricing Methodology', value: 'ANCILLARY_GATE_INTERCEPT', fontSize: '13px', color: '#DC2626' }
+            ],
+            tableTitle: 'Service Line Evaluation Breakdown:',
+            columns: ['Line', 'DOS', 'Procedure / Description', 'Modifiers', 'Units', 'Billed', 'Adjudication Rule', 'Allowable', 'Disposition'],
+            rowsHtml: rejectedRows,
+            citationLabel: 'Governing Policy Citation',
+            citationHtml: 'Pricing Hub Scope Operating Mandate, Section 1: Dental, Routine Vision, and Pharmacy transactions are intercepted and routed to specialized ancillary processors (CARC CO-16).',
+            auditTitle: 'Chain-of-Thought Gate Intercept Audit',
+            auditLinesHtml: [
+              `1. Transaction identified as ${safeExclType} (procedure ${safeFirstProc}).`,
+              `2. Scope Enforcement Gate evaluated: ${safeExclType} is outside supported medical/facility scope.`,
+              '3. Transaction intercepted prior to fee schedule lookup. Returned reason code: REJECT_UNSUPPORTED_LOB_EXCLUSION.'
+            ].join('\n')
+          });
         }
-        if (btn) {
-          btn.innerText = 'Scope Gate Rejected!';
-          btn.style.borderColor = '#DC2626';
-          btn.style.color = '#DC2626';
-          setTimeout(() => {
-            btn.innerText = 'Adjudicate Claim';
-            btn.style.borderColor = '';
-            btn.style.color = '';
-          }, 2000);
-        }
-        if (doScroll && evalBox) {
-          evalBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
+        applyAdjudicationFeedback(evalBox, btn, {
+          outlineColor: '#DC2626', outlineMs: 1000, btnLabel: 'Scope Gate Rejected!', btnColor: '#DC2626', doScroll
+        });
         return;
       }
 
@@ -1652,421 +2119,60 @@ IEA*1*000000081~`
         scopeBadge.innerText = `SCOPE VALIDATED: IN-SCOPE (${model.line_of_business} ${model.claim_type})`;
       }
 
-      // Adjudication Calculation (mirrors Python PricingRouter + MPPRModifierEvaluator)
       const contract = CONTRACT_SCHEDULES[model.line_of_business] || CONTRACT_SCHEDULES.COMMERCIAL;
-      const contractMatched = contract.label;
-      let allowable = 0.0;
-      let methodology = 'FEE_SCHEDULE';
-      let citation = '';
-      let cotAudit = [];
-      let disposition = 'PAID';
-      let explanation = '';
-      let lineItems = [];
-      const claimLines = model.lines || [];
-
-      if (claimLines.length === 0) {
-        disposition = 'DENIED';
-        methodology = 'FEE_SCHEDULE';
-        citation = `${contract.contract_id}: Claim contains no billable service lines (CARC CO-16).`;
-        explanation = 'Claim failed validation because no service lines (SV1/SV2) were parsed from the X12 payload. Engine fails closed with $0.00 allowable.';
-        cotAudit.push('1. Zero billable service lines found in X12 claim payload.');
-        cotAudit.push('2. Fail-closed validation triggered: DENIED (CARC CO-16), Allowable $0.00.');
-      } else {
-        // 1. Timely filing check (fail closed on invalid date)
-        const filingDt = parseIsoDateStrict(model.filing_date);
-        let earliestSvcDt = null;
-        let dateParseError = null;
-        for (const ln of claimLines) {
-          const dt = parseIsoDateStrict(ln.service_date);
-          if (!dt) {
-            dateParseError = `Invalid service date '${ln.service_date}'`;
-            break;
-          }
-          if (!earliestSvcDt || dt < earliestSvcDt) earliestSvcDt = dt;
-        }
-        if (!filingDt) dateParseError = `Invalid filing date '${model.filing_date}'`;
-
-        let isTimely = true;
-        let timelyMsg = '';
-        if (dateParseError) {
-          isTimely = false;
-          timelyMsg = `${dateParseError} (fail-closed timely filing check).`;
-        } else {
-          const diffDays = Math.floor((filingDt - earliestSvcDt) / 86400000);
-          if (diffDays > contract.timely_limit_days) {
-            isTimely = false;
-            timelyMsg = `Claim filed ${diffDays} days after service (limit: ${contract.timely_limit_days} days).`;
-          }
-        }
-
-        const isHighDollar = model.claim_type === 'FACILITY' && model.total_billed_amount > 100000.0;
-
-        if (!isTimely) {
-          disposition = 'DENIED';
-          methodology = 'FEE_SCHEDULE';
-          citation = `${contract.contract_id} & Policy PAYER-RP-003, Paragraph 1.2: Timely Filing Limit Exceeded (CARC CO-29).`;
-          explanation = `${timelyMsg} Claim denied under CARC CO-29 with $0.00 allowable.`;
-          cotAudit.push(`1. Timely filing check failed: ${timelyMsg}`);
-          cotAudit.push(`2. Policy PAYER-RP-003, Paragraph 1.2 applied (${model.line_of_business} limit: ${contract.timely_limit_days} days). Denied CO-29.`);
-          claimLines.forEach(ln => {
-            lineItems.push({
-              line: ln.line_number, dos: ln.service_date, proc: ln.procedure_code || ln.revenue_code || 'N/A',
-              desc: 'Untimely Claim Line', mods: (ln.modifiers || []).join(', ') || 'None', units: ln.units || 1,
-              billed: ln.billed_amount, rule: `Timely Filing Denial (>${contract.timely_limit_days} Days)`,
-              allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-29)'
-            });
-          });
-        } else if (isHighDollar) {
-          disposition = 'SUSPENDED';
-          methodology = model.drg_code ? 'DRG_CASE_RATE' : 'FEE_SCHEDULE';
-          citation = 'High Dollar Clinical Review Policy (> $100,000 threshold)';
-          explanation = `Total facility billed charges ($${model.total_billed_amount.toLocaleString('en-US', {minimumFractionDigits: 2})}) exceed the $100,000.00 high-dollar threshold. Claim suspended for manual clinician itemized review with $0.00 interim allowable.`;
-          cotAudit.push(`1. Facility total billed $${model.total_billed_amount.toFixed(2)} > $100,000.00 review threshold.`);
-          cotAudit.push('2. High Dollar Clinical Review Policy triggered: Disposition SUSPENDED, Allowable $0.00.');
-          claimLines.forEach(ln => {
-            lineItems.push({
-              line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : (ln.procedure_code || '0001'),
-              desc: model.drg_code ? `Inpatient High-Dollar Stay (DRG ${model.drg_code})` : 'High-Dollar Facility Service',
-              mods: model.drg_code ? `DRG ${model.drg_code}` : 'None', units: ln.units || 1,
-              billed: ln.billed_amount, rule: 'High-Dollar Clinical Review Suspension (> $100k)',
-              allowable: 0.0, discount: 0.0, status: 'SUSPENDED'
-            });
-          });
-        } else {
-          // Precompute MPPR map (honors explicit Modifier 51 first, then rate-desc fallback)
-          const rates = contract.fee_schedule;
-          const surgicalLines = claimLines.filter(ln => isSurgicalCpt(ln.procedure_code) && Object.prototype.hasOwnProperty.call(rates, ln.procedure_code) && rates[ln.procedure_code] > 0);
-          const mpprMap = {};
-          if (surgicalLines.length > 1) {
-            const mod51Nums = surgicalLines.filter(ln => (ln.modifiers || []).includes('51')).map(ln => ln.line_number);
-            if (mod51Nums.length > 0) {
-              let secRank = 2;
-              surgicalLines.forEach(ln => {
-                const base = rates[ln.procedure_code];
-                const units = ln.units || 1.0;
-                if (mod51Nums.includes(ln.line_number)) {
-                  mpprMap[ln.line_number] = { isMppr: true, rank: secRank++, pct: 0.50, allowable: Math.round(base * units * 0.50 * 100) / 100 };
-                } else {
-                  mpprMap[ln.line_number] = { isMppr: false, rank: 1, pct: 1.00, allowable: Math.round(base * units * 100) / 100 };
-                }
-              });
-            } else {
-              const sorted = [...surgicalLines].sort((a, b) => (rates[b.procedure_code] || 0) - (rates[a.procedure_code] || 0));
-              sorted.forEach((ln, idx) => {
-                const base = rates[ln.procedure_code];
-                const units = ln.units || 1.0;
-                const pct = idx === 0 ? 1.00 : 0.50;
-                mpprMap[ln.line_number] = { isMppr: idx > 0, rank: idx + 1, pct, allowable: Math.round(base * units * pct * 100) / 100 };
-              });
-            }
-          }
-
-          const effStart = parseIsoDateStrict(contract.effective_start);
-          const effEnd = parseIsoDateStrict(contract.effective_end);
-          let drgPriced = false;
-          let usedMethodologies = new Set();
-
-          claimLines.forEach(ln => {
-            const svcDt = parseIsoDateStrict(ln.service_date);
-            if (!svcDt || svcDt < effStart || svcDt > effEnd) {
-              cotAudit.push(`Line ${ln.line_number}: Service date ${ln.service_date} outside contract window (${contract.effective_start} to ${contract.effective_end}). Denied CO-16.`);
-              lineItems.push({
-                line: ln.line_number, dos: ln.service_date, proc: ln.procedure_code || ln.revenue_code || 'N/A',
-                desc: 'Outside Contract Effective Dates', mods: (ln.modifiers || []).join(', ') || 'None', units: ln.units || 1,
-                billed: ln.billed_amount, rule: 'Outside Contract Effective Window', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
-              });
-              return;
-            }
-
-            const proc = ln.procedure_code || '';
-            const mods = ln.modifiers || [];
-            const units = ln.units || 1.0;
-            const lineDrg = ln.drg_code || model.drg_code;
-
-            // Bundled 99000
-            if (proc === '99000') {
-              usedMethodologies.add('BUNDLED_PACKAGE');
-              cotAudit.push(`Line ${ln.line_number} (99000): Bundled under PAYER-RP-018, Paragraph 5.1 (CARC CO-97, $0.00).`);
-              lineItems.push({
-                line: ln.line_number, dos: ln.service_date, proc, desc: 'Specimen Handling & Transport',
-                mods: mods.join(', ') || 'None', units, billed: ln.billed_amount,
-                rule: 'Bundled Incidental Code (CARC CO-97)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-97)'
-              });
-              return;
-            }
-
-            // Modifier -25 check for same-day E&M + surgery
-            const hasSameDaySurg = claimLines.some(o => o.line_number !== ln.line_number && o.service_date === ln.service_date && isSurgicalCpt(o.procedure_code));
-            if (['99213', '99214', '99215'].includes(proc) && hasSameDaySurg && !mods.includes('25')) {
-              cotAudit.push(`Line ${ln.line_number} (${proc}): Same-day E&M billed with surgical procedure without Modifier -25 (PAYER-RP-109). Denied CO-16.`);
-              lineItems.push({
-                line: ln.line_number, dos: ln.service_date, proc, desc: 'Office Visit (Missing Mod-25)',
-                mods: mods.join(', ') || 'None', units, billed: ln.billed_amount,
-                rule: 'PAYER-RP-109 Missing Modifier -25 (CO-16)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
-              });
-              return;
-            }
-
-            // Inpatient DRG Case Rate (priced ONCE per encounter)
-            if (lineDrg && Object.prototype.hasOwnProperty.call(contract.drg_rules, lineDrg)) {
-              usedMethodologies.add('DRG_CASE_RATE');
-              const drgRule = contract.drg_rules[lineDrg];
-              if (!drgPriced) {
-                drgPriced = true;
-                const basePay = Math.round(drgRule.base_rate * drgRule.weight * 100) / 100;
-                const isOutlier = model.total_billed_amount > drgRule.outlier_threshold;
-                const outlierPay = isOutlier ? Math.round((model.total_billed_amount - drgRule.outlier_threshold) * drgRule.outlier_rate * 100) / 100 : 0.0;
-                const drgAllow = Math.round((basePay + outlierPay) * 100) / 100;
-                allowable = Math.round((allowable + drgAllow) * 100) / 100;
-                cotAudit.push(`Line ${ln.line_number} (DRG ${lineDrg}): Base $${drgRule.base_rate.toFixed(2)} x Weight ${drgRule.weight} = $${basePay.toFixed(2)}.`);
-                if (isOutlier) {
-                  cotAudit.push(`Outlier add-on: ($${model.total_billed_amount.toFixed(2)} - $${drgRule.outlier_threshold.toFixed(2)}) x ${Math.round(drgRule.outlier_rate * 100)}% = $${outlierPay.toFixed(2)}.`);
-                }
-                lineItems.push({
-                  line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : proc,
-                  desc: `${drgRule.desc} (DRG ${lineDrg})`, mods: `DRG ${lineDrg}`, units,
-                  billed: ln.billed_amount, rule: isOutlier ? `MS-DRG ${lineDrg} + Outlier` : `MS-DRG ${lineDrg} Case Rate`,
-                  allowable: drgAllow, discount: Math.max(0, ln.billed_amount - drgAllow), status: 'PAID'
-                });
-              } else {
-                cotAudit.push(`Line ${ln.line_number} (DRG ${lineDrg}): Included in primary DRG encounter case rate ($0.00 incremental).`);
-                lineItems.push({
-                  line: ln.line_number, dos: ln.service_date, proc: ln.revenue_code ? `Rev ${ln.revenue_code}` : proc,
-                  desc: `Included in DRG ${lineDrg} Global Case Rate`, mods: `DRG ${lineDrg}`, units,
-                  billed: ln.billed_amount, rule: 'Included in Encounter DRG Case Rate',
-                  allowable: 0.0, discount: ln.billed_amount, status: 'PAID'
-                });
-              }
-              return;
-            }
-
-            // Percent of Charges by revenue code
-            if (ln.revenue_code) {
-              const pocMatch = contract.poc_rules.find(r => ln.revenue_code.startsWith(r.prefix));
-              if (pocMatch) {
-                usedMethodologies.add('PERCENT_OF_CHARGES');
-                const pocAllow = Math.round(ln.billed_amount * pocMatch.pct * 100) / 100;
-                allowable = Math.round((allowable + pocAllow) * 100) / 100;
-                cotAudit.push(`Line ${ln.line_number} (Rev ${ln.revenue_code}): ${pocMatch.category} at ${Math.round(pocMatch.pct * 100)}% of $${ln.billed_amount.toFixed(2)} = $${pocAllow.toFixed(2)}.`);
-                lineItems.push({
-                  line: ln.line_number, dos: ln.service_date, proc: `Rev ${ln.revenue_code}`,
-                  desc: pocMatch.category, mods: mods.join(', ') || 'None', units,
-                  billed: ln.billed_amount, rule: `Percent of Charges (${Math.round(pocMatch.pct * 100)}%)`,
-                  allowable: pocAllow, discount: Math.max(0, ln.billed_amount - pocAllow), status: 'PAID'
-                });
-                return;
-              }
-              if (Object.prototype.hasOwnProperty.call(contract.per_diem_rates, ln.revenue_code)) {
-                usedMethodologies.add('PER_DIEM');
-                const daily = contract.per_diem_rates[ln.revenue_code];
-                const pdAllow = Math.round(daily * units * 100) / 100;
-                allowable = Math.round((allowable + pdAllow) * 100) / 100;
-                cotAudit.push(`Line ${ln.line_number} (Rev ${ln.revenue_code}): Per Diem $${daily.toFixed(2)} x ${units} units = $${pdAllow.toFixed(2)}.`);
-                lineItems.push({
-                  line: ln.line_number, dos: ln.service_date, proc: `Rev ${ln.revenue_code}`,
-                  desc: 'Inpatient Per Diem Accommodation', mods: mods.join(', ') || 'None', units,
-                  billed: ln.billed_amount, rule: `Per Diem ($${daily.toFixed(2)}/day)`,
-                  allowable: pdAllow, discount: Math.max(0, ln.billed_amount - pdAllow), status: 'PAID'
-                });
-                return;
-              }
-            }
-
-            // MPPR Reduction
-            if (mpprMap[ln.line_number] && mpprMap[ln.line_number].isMppr) {
-              usedMethodologies.add('MPPR_SURGICAL');
-              const mInfo = mpprMap[ln.line_number];
-              const base = rates[proc];
-              allowable = Math.round((allowable + mInfo.allowable) * 100) / 100;
-              cotAudit.push(`Line ${ln.line_number} (${proc} MPPR Rank ${mInfo.rank}): $${base.toFixed(2)} x ${units} units x ${Math.round(mInfo.pct * 100)}% = $${mInfo.allowable.toFixed(2)}.`);
-              lineItems.push({
-                line: ln.line_number, dos: ln.service_date, proc,
-                desc: proc === '29881' ? 'Knee Arthroscopy w/ Meniscectomy' : (proc === '29882' ? 'Knee Arthroscopy w/ Meniscus Repair' : 'Surgical Procedure'),
-                mods: mods.join(', ') || 'None', units, billed: ln.billed_amount,
-                rule: `MPPR ${Math.round(mInfo.pct * 100)}% Secondary Surgical Reduction`,
-                allowable: mInfo.allowable, discount: Math.max(0, ln.billed_amount - mInfo.allowable), status: 'PAID (MPPR 50%)'
-              });
-              return;
-            }
-
-            // Standard Fee Schedule (with -26/-TC split; fail closed on uncontracted CPT)
-            let codeKey = proc;
-            if (mods.includes('26') && Object.prototype.hasOwnProperty.call(rates, `${proc}-26`)) codeKey = `${proc}-26`;
-            else if (mods.includes('TC') && Object.prototype.hasOwnProperty.call(rates, `${proc}-TC`)) codeKey = `${proc}-TC`;
-
-            const base = Object.prototype.hasOwnProperty.call(rates, codeKey)
-              ? rates[codeKey]
-              : (Object.prototype.hasOwnProperty.call(rates, proc) ? rates[proc] : null);
-
-            if (base === null) {
-              cotAudit.push(`Line ${ln.line_number} (${proc}): Procedure code not found on ${contract.contract_id} rate card. Denied CO-16.`);
-              lineItems.push({
-                line: ln.line_number, dos: ln.service_date, proc, desc: 'Uncontracted Procedure',
-                mods: mods.join(', ') || 'None', units, billed: ln.billed_amount,
-                rule: 'Procedure Not Contracted (CARC CO-16)', allowable: 0.0, discount: ln.billed_amount, status: 'DENIED (CO-16)'
-              });
-              return;
-            }
-
-            usedMethodologies.add('FEE_SCHEDULE');
-            const lineAllow = Math.round(base * units * 100) / 100;
-            allowable = Math.round((allowable + lineAllow) * 100) / 100;
-            const modText = mods.length > 0 ? ` (Modifiers: ${mods.join(', ')})` : '';
-            cotAudit.push(`Line ${ln.line_number} (${proc}${modText}): Contracted fee $${base.toFixed(2)} x ${units} units = $${lineAllow.toFixed(2)}.`);
-            lineItems.push({
-              line: ln.line_number, dos: ln.service_date, proc,
-              desc: proc === '99214' ? 'Office Visit Level 4 Established' : (proc === '71046' ? 'Chest X-Ray 2 Views' : (proc === '29881' ? 'Knee Arthroscopy w/ Meniscectomy' : 'Medical Procedure')),
-              mods: mods.join(', ') || 'None', units, billed: ln.billed_amount,
-              rule: mods.includes('25') ? 'Fee Schedule (Modifier 25 Validated)' : (codeKey !== proc ? `Diagnostic Split (${codeKey})` : 'Contracted Fee Schedule Rate'),
-              allowable: lineAllow, discount: Math.max(0, ln.billed_amount - lineAllow), status: 'PAID'
-            });
-          });
-
-          const allDenied = lineItems.length === 0 || lineItems.every(i => i.status.startsWith('DENIED'));
-          disposition = allDenied ? 'DENIED' : 'PAID';
-          if (usedMethodologies.has('DRG_CASE_RATE')) {
-            methodology = 'DRG_CASE_RATE';
-            citation = `${contract.contract_id}, Inpatient DRG Case Rate Schedule.`;
-          } else if (usedMethodologies.has('MPPR_SURGICAL')) {
-            methodology = 'MPPR_SURGICAL';
-            citation = `${contract.contract_id}, Section 5.1 & Policy PAYER-RP-042, Paragraph 4.1: Multiple Procedure Payment Reduction (MPPR).`;
-          } else if (usedMethodologies.has('PERCENT_OF_CHARGES')) {
-            methodology = 'PERCENT_OF_CHARGES';
-            citation = `${contract.contract_id}, Section 3.2: Percent of Billed Charges.`;
-          } else if (usedMethodologies.has('PER_DIEM')) {
-            methodology = 'PER_DIEM';
-            citation = `${contract.contract_id}, Per Diem Facility Schedule.`;
-          } else {
-            methodology = 'FEE_SCHEDULE';
-            citation = `${contract.contract_id}, Section 3.1: Contracted Fee Schedule.`;
-          }
-          explanation = `Claim ${model.claim_id} (${model.line_of_business} ${model.claim_type}) adjudicated under ${contract.contract_id} using ${methodology}. Calculated allowable: $${allowable.toLocaleString('en-US', {minimumFractionDigits: 2})} across ${lineItems.length} service line(s); disposition: ${disposition}.`;
-        }
-      }
-
-      const discount = Math.max(0, Math.round((model.total_billed_amount - allowable) * 100) / 100);
-      const dispBadge = disposition === 'PAID' ? 'badge-success' : (disposition === 'SUSPENDED' ? 'badge-warning' : 'badge-danger');
-      const dispColor = disposition === 'PAID' ? '#16A34A' : (disposition === 'SUSPENDED' ? '#D97706' : '#DC2626');
+      const { allowable, disposition, methodology, citation, explanation, cotAudit, lineItems } = adjudicateClaimModel(model, contract);
+      const discount = Math.max(0, roundCents(model.total_billed_amount - allowable));
+      const { badge: dispBadge, color: dispColor } = DISPOSITION_STYLES[disposition] || DISPOSITION_STYLES.DENIED;
 
       if (evalBox) {
-        evalBox.innerHTML = `
-          <div class="adjudication-stepper">
-            <div class="stepper-step">
-              <div class="step-num"><span>Stage 1: Ingestion</span> <span class="badge badge-success">COMPLETED</span></div>
-              <div class="step-title">EDI Loop De-segmentation</div>
-              <div class="step-detail">X12 structure verified. Loops 2000A, 2010AA, 2300, and 2400 extracted.</div>
-            </div>
-            <div class="stepper-step">
-              <div class="step-num"><span>Stage 2: Scope Gate</span> <span class="badge badge-success">IN-SCOPE PASSED</span></div>
-              <div class="step-title">Scope Enforcement Gate</div>
-              <div class="step-detail">${escapeHtml(model.line_of_business)} ${escapeHtml(model.claim_type)} is approved for medical adjudication.</div>
-            </div>
-            <div class="stepper-step">
-              <div class="step-num"><span>Stage 3: Contract Match</span> <span class="badge badge-success">ACTIVE MATCH</span></div>
-              <div class="step-title">Agreement Lookup</div>
-              <div class="step-detail">${escapeHtml(contractMatched)}</div>
-            </div>
-            <div class="stepper-step ${disposition === 'PAID' ? '' : 'step-warn'}">
-              <div class="step-num"><span>Stage 4: Adjudication</span> <span class="badge ${dispBadge}">${escapeHtml(disposition)}</span></div>
-              <div class="step-title">Pricing Engine Calculation</div>
-              <div class="step-detail">${escapeHtml(methodology)} applied. Allowable: $${allowable.toFixed(2)}.</div>
-            </div>
-          </div>
+        const rowsHtml = lineItems.map(item => `
+          <tr>
+            <td><strong>${escapeHtml(item.line)}</strong></td>
+            <td>${escapeHtml(item.dos)}</td>
+            <td><code>${escapeHtml(item.proc)}</code> ${escapeHtml(item.desc)}</td>
+            <td>${escapeHtml(item.mods)}</td>
+            <td>${escapeHtml(item.units)}</td>
+            <td>$${(Number(item.billed) || 0).toFixed(2)}</td>
+            <td>${escapeHtml(item.rule)}</td>
+            <td style="font-weight: 700; color: ${item.allowable > 0 ? '#16A34A' : '#DC2626'};">$${(Number(item.allowable) || 0).toFixed(2)}</td>
+            <td>$${(Number(item.discount) || 0).toFixed(2)}</td>
+            <td><span class="badge ${badgeClassForStatus(item.status)}">${escapeHtml(item.status)}</span></td>
+          </tr>
+        `).join('');
 
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-            <div>
-              <span style="font-weight: 700; font-size: 15px; color: ${dispColor};">ADJUDICATION OUTCOME: ${escapeHtml(disposition)} (${escapeHtml(methodology)})</span>
-              <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
-                Claim ID: <strong>${escapeHtml(model.claim_id)}</strong> | Billing Provider NPI: <strong>${escapeHtml(model.billing_provider_npi)}</strong> | Member ID: <strong>${escapeHtml(model.member_id)}</strong> | LOB: <strong>${escapeHtml(model.line_of_business)}</strong>
-              </div>
-            </div>
-            <span class="badge ${dispBadge}" style="font-size: 12px; padding: 4px 10px;">${escapeHtml(disposition)}</span>
-          </div>
-
-          <div class="adj-explanation-box ${disposition === 'PAID' ? '' : 'denied'}">
-            <strong>Adjudication Summary &amp; Operational Rationale:</strong><br>
-            ${escapeHtml(explanation)}
-          </div>
-
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 14px;">
-            <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Total Billed Charges</div>
-              <div style="font-size: 20px; font-weight: 700; margin-top: 4px;">$${model.total_billed_amount.toLocaleString('en-US', {minimumFractionDigits: 2})}</div>
-            </div>
-            <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Calculated Allowable</div>
-              <div style="font-size: 20px; font-weight: 700; color: ${dispColor}; margin-top: 4px;">$${allowable.toLocaleString('en-US', {minimumFractionDigits: 2})}</div>
-            </div>
-            <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Contractual Discount (Write-Off)</div>
-              <div style="font-size: 20px; font-weight: 700; margin-top: 4px;">$${discount.toLocaleString('en-US', {minimumFractionDigits: 2})}</div>
-            </div>
-            <div style="background: var(--bg-card); padding: 12px; border-radius: 6px; border: 1px solid var(--border);">
-              <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600;">Pricing Methodology Applied</div>
-              <div style="font-size: 13px; font-weight: 700; color: var(--text-main); margin-top: 4px;">${escapeHtml(methodology)}</div>
-            </div>
-          </div>
-
-          <div style="margin-bottom: 14px;">
-            <div style="font-size: 12px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Service Line Adjudication Breakdown:</div>
-            <table class="adj-item-table">
-              <thead>
-                <tr>
-                  <th>Line #</th>
-                  <th>DOS</th>
-                  <th>Procedure / Description</th>
-                  <th>Modifiers</th>
-                  <th>Units</th>
-                  <th>Billed ($)</th>
-                  <th>Adjudication Rule Applied</th>
-                  <th>Allowable ($)</th>
-                  <th>Write-Off ($)</th>
-                  <th>Line Disposition</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${lineItems.map(item => `
-                  <tr>
-                    <td><strong>${escapeHtml(item.line)}</strong></td>
-                    <td>${escapeHtml(item.dos)}</td>
-                    <td><code>${escapeHtml(item.proc)}</code> ${escapeHtml(item.desc)}</td>
-                    <td>${escapeHtml(item.mods)}</td>
-                    <td>${escapeHtml(item.units)}</td>
-                    <td>$${(Number(item.billed) || 0).toFixed(2)}</td>
-                    <td>${escapeHtml(item.rule)}</td>
-                    <td style="font-weight: 700; color: ${item.allowable > 0 ? '#16A34A' : '#DC2626'};">$${(Number(item.allowable) || 0).toFixed(2)}</td>
-                    <td>$${(Number(item.discount) || 0).toFixed(2)}</td>
-                    <td><span class="badge ${item.status.includes('PAID') ? 'badge-success' : (item.status.includes('SUSPENDED') ? 'badge-warning' : 'badge-danger')}">${escapeHtml(item.status)}</span></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-
-          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-            <strong style="color: var(--text-main);">Governing Contract Citation:</strong> ${escapeHtml(citation)}
-          </div>
-          <div class="audit-box"><strong>Chain-of-Thought Calculation Audit Trail:</strong>\n${cotAudit.map(escapeHtml).join('\n')}</div>
-        `;
-
-        evalBox.style.outline = '2px solid var(--primary)';
-        setTimeout(() => { evalBox.style.outline = '1px solid var(--border)'; }, 1200);
+        evalBox.innerHTML = renderAdjudicationPanel({
+          steps: [
+            { stage: 'Stage 1: Ingestion', badgeClass: 'badge-success', badgeText: 'COMPLETED', title: 'EDI Loop De-segmentation', detail: 'X12 structure verified. Loops 2000A, 2010AA, 2300, and 2400 extracted.' },
+            { stage: 'Stage 2: Scope Gate', badgeClass: 'badge-success', badgeText: 'IN-SCOPE PASSED', title: 'Scope Enforcement Gate', detail: `${escapeHtml(model.line_of_business)} ${escapeHtml(model.claim_type)} is approved for medical adjudication.` },
+            { stage: 'Stage 3: Contract Match', badgeClass: 'badge-success', badgeText: 'ACTIVE MATCH', title: 'Agreement Lookup', detail: escapeHtml(contract.label) },
+            { stage: 'Stage 4: Adjudication', badgeClass: dispBadge, badgeText: escapeHtml(disposition), title: 'Pricing Engine Calculation', detail: `${escapeHtml(methodology)} applied. Allowable: $${allowable.toFixed(2)}.`, stepClass: disposition === 'PAID' ? '' : 'step-warn' }
+          ],
+          accentColor: dispColor,
+          outcomeTitle: `ADJUDICATION OUTCOME: ${escapeHtml(disposition)} (${escapeHtml(methodology)})`,
+          headerMetaHtml: `Claim ID: <strong>${escapeHtml(model.claim_id)}</strong> | Billing Provider NPI: <strong>${escapeHtml(model.billing_provider_npi)}</strong> | Member ID: <strong>${escapeHtml(model.member_id)}</strong> | LOB: <strong>${escapeHtml(model.line_of_business)}</strong>`,
+          badgeClass: dispBadge,
+          badgeText: escapeHtml(disposition),
+          explanationClass: disposition === 'PAID' ? '' : 'denied',
+          explanationHtml: escapeHtml(explanation),
+          kpis: [
+            { label: 'Total Billed Charges', value: formatUsd(model.total_billed_amount) },
+            { label: 'Calculated Allowable', value: formatUsd(allowable), color: dispColor },
+            { label: 'Contractual Discount (Write-Off)', value: formatUsd(discount) },
+            { label: 'Pricing Methodology Applied', value: escapeHtml(methodology), fontSize: '13px', color: 'var(--text-main)' }
+          ],
+          tableTitle: 'Service Line Adjudication Breakdown:',
+          columns: ['Line #', 'DOS', 'Procedure / Description', 'Modifiers', 'Units', 'Billed ($)', 'Adjudication Rule Applied', 'Allowable ($)', 'Write-Off ($)', 'Line Disposition'],
+          rowsHtml,
+          citationLabel: 'Governing Contract Citation',
+          citationHtml: escapeHtml(citation),
+          auditTitle: 'Chain-of-Thought Calculation Audit Trail',
+          auditLinesHtml: cotAudit.map(escapeHtml).join('\n')
+        });
       }
 
-      if (btn) {
-        btn.innerText = 'Claim Adjudicated!';
-        btn.style.borderColor = 'var(--primary)';
-        btn.style.color = 'var(--primary)';
-        setTimeout(() => {
-          btn.innerText = 'Adjudicate Claim';
-          btn.style.borderColor = '';
-          btn.style.color = '';
-        }, 2000);
-      }
-
-      if (doScroll && evalBox) {
-        evalBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      applyAdjudicationFeedback(evalBox, btn, {
+        outlineColor: 'var(--primary)', outlineMs: 1200, btnLabel: 'Claim Adjudicated!', btnColor: 'var(--primary)', doScroll
+      });
     }
 
     // Universal Clipboard Engine with Multi-Layer Fallback (Navigator API + ExecCommand)
@@ -2136,21 +2242,11 @@ IEA*1*000000081~`
       }
     }
 
-    function copyClaimX12() {
-      const ta = document.getElementById('rawX12Input');
-      const text = ta ? ta.value : '';
-      const btn = document.getElementById('copyClaimX12Btn');
-      copyToClipboard(text, btn, 'Copied Raw X12!');
+    function copyTextarea(textareaId, btnElement, successMsg) {
+      const ta = document.getElementById(textareaId);
+      copyToClipboard(ta ? ta.value : '', btnElement, successMsg);
     }
 
-    function copyClaimJson() {
-      const ta = document.getElementById('convertedJsonOutput');
-      const text = ta ? ta.value : '';
-      const btn = document.getElementById('copyClaimJsonBtn');
-      copyToClipboard(text, btn, 'Copied Structured JSON!');
-    }
-
-    // Initialize Claim Inspector on page load
     loadClaimItem('837i', false);
 
     // Deep linking via URL query parameters or hash (?view=single, ?tab=verification, #x12)
@@ -2180,6 +2276,8 @@ IEA*1*000000081~`
     // Ingestion Raw Document vs Structured JSON Data Repository
     const ingestionViewData = {"CTR-COMM-2026": {"id": "CTR-COMM-2026", "title": "Regional Commercial Health Network Agreement", "type": "CONTRACT RATE CARD", "raw_source": "commercial_provider_contract.pdf", "json_source": "commercial_provider_contract.json", "raw_text": "MASTER PARTICIPATING PROVIDER SERVICES\n AGREEMENT\nContract Reference: CTR-COMM-2026\nPlan: Regional Commercial Health Network | Line of Business: Commercial (HMO/PPO)\nEffective Dates: January 1, 2026 through December 31, 2026\nParticipating NPIs: 1982730192, 1548291034, 1827391029, 1293840192, 1992830111\nARTICLE III: REIMBURSEMENT METHODOLOGIES\nSection 3.1 - Professional Fee Schedule: Participating Provider shall be reimbursed for Covered Services rendered\nto Commercial Members in accordance with the allowable fee schedule rates set forth in Exhibit A attached hereto.\nSection 4.2 - Inpatient Facility DRG Adjudication: Inpatient acute care hospital admissions shall be reimbursed\nunder the CMS MS-DRG prospective payment methodology utilizing a hospital-specific base rate of $10,500.00\nmultiplied by the CMS Relative Weight. Cases where total billed charges exceed the high-cost outlier threshold of\n$45,000.00 shall qualify for an outlier payment calculated at an eighty percent (80%) marginal rate for charges\nexceeding the threshold.\nSection 5.1 - Multiple Procedure Payment Reduction (MPPR): When multiple qualifying surgical procedures are\nperformed by the same physician during the same operative encounter, the primary procedure with the highest\ncontracted allowable shall be reimbursed at 100%, and the secondary and subsequent procedures shall be\nreimbursed at 50% of the allowable schedule.\nSection 6.4 - Diagnostic Splitting: Diagnostic radiological and cardiovascular procedures billed with Modifier 26\n(Professional Component) or Modifier TC (Technical Component) shall be reimbursed strictly in accordance with the\ncomponent schedules defined in Exhibit A.\nSection 7.3 - Timely Filing Limits: Claims must be submitted within ninety (90) calendar days from the date of\nservice. Untimely claims submitted after 90 days are subject to contractual denial under CARC CO-29.\nSection 8.2 - Bundled & Incidental Codes: Incidental services including CPT 99000 (specimen handling) are\ndeemed bundled into primary evaluation or venipuncture services and are non-reimbursable (CARC CO-97).\nEXHIBIT A: COMMERCIAL FEE SCHEDULE (EXCERPT)\nCPT/HCPCS\nDescription\nContracted Allowable\n99213\nOffice Visit - Level 3 Established\n$120.00\n99214\nOffice Visit - Level 4 Established\n$165.00\n99215\nOffice Visit - Level 5 Established\n$225.00\n29881\nKnee Arthroscopy w/ Meniscectomy\n$1,250.00\n29882\nKnee Arthroscopy w/ Meniscus Repair\n$1,400.00\n71046\nChest X-Ray 2 Views (Global)\n$85.00\n71046-26\nChest X-Ray (Professional)\n$35.00\n71046-TC\nChest X-Ray (Technical)\n$50.00\n93000\nElectrocardiogram Routine (Global)\n$60.00\n99000\nSpecimen Handling & Transport\n$0.00 (Bundled)", "json_data": {"contract_id": "CTR-COMM-2026", "contract_name": "Regional Commercial Health Network Agreement", "line_of_business": "COMMERCIAL", "provider_npi_list": ["1982730192", "1548291034", "1827391029", "1293840192", "1992830111"], "effective_start": "2026-01-01", "effective_end": "2026-12-31", "fee_schedule": {"99203": 150.0, "99204": 210.0, "99213": 120.0, "99214": 165.0, "99215": 225.0, "29881": 1250.0, "29882": 1400.0, "45378": 850.0, "45380": 950.0, "71046": 85.0, "71046-26": 35.0, "71046-TC": 50.0, "93000": 60.0, "93000-26": 25.0, "93000-TC": 35.0, "99000": 0.0, "36415": 15.0}, "drg_rules": {"470": {"drg_code": "470", "description": "Major Hip and Knee Joint Replacement w/o MCC", "base_rate": 10500.0, "relative_weight": 1.95, "outlier_threshold": 45000.0, "outlier_marginal_rate": 0.8}, "871": {"drg_code": "871", "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC", "base_rate": 10500.0, "relative_weight": 1.72, "outlier_threshold": 45000.0, "outlier_marginal_rate": 0.8}, "194": {"drg_code": "194", "description": "Simple Pneumonia & Pleurisy w/ CC", "base_rate": 10500.0, "relative_weight": 0.98, "outlier_threshold": 45000.0, "outlier_marginal_rate": 0.8}}, "percent_of_charges_rules": [{"category": "Unlisted Surgical / Medical Supplies", "revenue_code_prefix": "0270", "percent_allowable": 0.6}, {"category": "Operating Room Services", "revenue_code_prefix": "0360", "percent_allowable": 0.65}], "per_diem_rates": {"0110": 1800.0, "0200": 3500.0}, "contract_clauses": {"Section 3.1": "Professional Fee Schedule: Rates established in Exhibit A govern standard allowable payments.", "Section 4.2": "Inpatient Facility DRG Adjudication: Base rate multiplied by CMS Relative Weight. High cost outliers qualify if total billed exceeds $45,000 threshold, paid at 80% marginal factor.", "Section 5.1": "Multiple Procedure Payment Reduction (MPPR): Primary surgical procedure reimbursed at 100% of fee schedule; secondary and subsequent qualifying surgical procedures reimbursed at 50%.", "Section 6.4": "Diagnostic Splitting: When billed with modifier 26 or TC, allowable splits strictly to professional/technical schedules.", "Section 7.3": "Timely Filing Limit: All claims must be submitted within 90 days of the date of service. Untimely claims are non-reimbursable.", "Section 8.2": "Incidental and Bundled Codes: CPT 99000 (handling) is considered bundled into primary service and is non-payable."}}}, "CTR-MED-ADV-2026": {"id": "CTR-MED-ADV-2026", "title": "National Medicare Advantage Provider Contract", "type": "CONTRACT RATE CARD", "raw_source": "medicare_advantage_contract.pdf", "json_source": "medicare_advantage_contract.json", "raw_text": "MEDICARE ADVANTAGE PARTICIPATING PROVIDER\n AGREEMENT\nContract Reference: CTR-MED-ADV-2026\nPlan: National Medicare Choice Plus | Line of Business: Medicare Advantage\nEffective Window: January 1, 2026 to December 31, 2026\nSECTION 2.1 - CMS MPFS FEE SCHEDULE PARITY\nAllowable amounts for professional services are established based on the CMS National Physician Fee Schedule\n(MPFS) with applicable geographic practice cost indices (GPCI).\nSECTION 3.5 - CMS IPPS DRG METHODOLOGY\nInpatient facility admissions are reimbursed under CMS Inpatient Prospective Payment System (IPPS) MS-DRG\nschedules using a base rate of $7,200.00 and an outlier threshold of $40,000.00.\nSECTION 6.1 - TIMELY FILING LIMIT\nMedicare Advantage claims must be filed within 365 calendar days from the date of service in accordance with CMS\nregulations.", "json_data": {"contract_id": "CTR-MED-ADV-2026", "contract_name": "National Medicare Advantage Provider Contract", "line_of_business": "MEDICARE", "provider_npi_list": ["1649201948", "1748291034", "1982730192"], "effective_start": "2026-01-01", "effective_end": "2026-12-31", "fee_schedule": {"99203": 115.0, "99204": 168.0, "99213": 95.0, "99214": 135.0, "99215": 185.0, "29881": 950.0, "29882": 1050.0, "45378": 650.0, "45380": 730.0, "71046": 65.0, "71046-26": 28.0, "71046-TC": 37.0, "93000": 45.0, "93000-26": 18.0, "93000-TC": 27.0, "99000": 0.0, "36415": 10.0}, "drg_rules": {"470": {"drg_code": "470", "description": "Major Hip and Knee Joint Replacement w/o MCC", "base_rate": 7200.0, "relative_weight": 1.95, "outlier_threshold": 40000.0, "outlier_marginal_rate": 0.8}, "871": {"drg_code": "871", "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC", "base_rate": 7200.0, "relative_weight": 1.72, "outlier_threshold": 40000.0, "outlier_marginal_rate": 0.8}, "194": {"drg_code": "194", "description": "Simple Pneumonia & Pleurisy w/ CC", "base_rate": 7200.0, "relative_weight": 0.98, "outlier_threshold": 40000.0, "outlier_marginal_rate": 0.8}}, "percent_of_charges_rules": [{"category": "Unlisted Hospital Charges", "revenue_code_prefix": "0270", "percent_allowable": 0.5}], "per_diem_rates": {"0110": 1350.0, "0200": 2600.0}, "contract_clauses": {"Section 2.1": "CMS Fee Schedule Parity: Physician allowable is pegged directly to the CMS MPFS Medicare Advantage rate file.", "Section 3.5": "CMS IPPS DRG Methodology: Inpatient stays reimbursed under CMS Inpatient Prospective Payment System base rates.", "Section 4.1": "CMS MPPR Regulations: Multiple surgical reductions follow CMS Chapter 13 MPFS rules (50% reduction on secondary).", "Section 6.1": "Timely Filing: Medicare Advantage timely filing limit is 365 calendar days from service date."}}}, "CTR-MCD-MCO-2026": {"id": "CTR-MCD-MCO-2026", "title": "Community Medicaid Managed Care Agreement", "type": "CONTRACT RATE CARD", "raw_source": "medicaid_managed_care_contract.pdf", "json_source": "medicaid_managed_care_contract.json", "raw_text": "MEDICAID MANAGED CARE ORGANIZATION (MCO)\n AGREEMENT\nContract Reference: CTR-MCD-MCO-2026\nPlan: Community Medicaid Managed Care | Line of Business: Medicaid MCO\nSECTION 1.4 - STATE MEDICAID FEE BASE\nReimbursement is established pursuant to the State Department of Health Medicaid Fee Schedule (base rate\n$6,100.00 for inpatient DRG). Timely filing limit is 180 calendar days.", "json_data": {"contract_id": "CTR-MCD-MCO-2026", "contract_name": "Community Medicaid Managed Care Agreement", "line_of_business": "MEDICAID", "provider_npi_list": ["1382910492", "1982730192", "1182739401"], "effective_start": "2026-01-01", "effective_end": "2026-12-31", "fee_schedule": {"99203": 90.0, "99204": 130.0, "99213": 75.0, "99214": 105.0, "99215": 145.0, "29881": 780.0, "29882": 880.0, "45378": 520.0, "45380": 590.0, "71046": 50.0, "71046-26": 20.0, "71046-TC": 30.0, "93000": 35.0, "93000-26": 15.0, "93000-TC": 20.0, "99000": 0.0, "36415": 8.0}, "drg_rules": {"470": {"drg_code": "470", "description": "Major Hip and Knee Joint Replacement w/o MCC", "base_rate": 6100.0, "relative_weight": 1.95, "outlier_threshold": 35000.0, "outlier_marginal_rate": 0.75}, "871": {"drg_code": "871", "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC", "base_rate": 6100.0, "relative_weight": 1.72, "outlier_threshold": 35000.0, "outlier_marginal_rate": 0.75}, "194": {"drg_code": "194", "description": "Simple Pneumonia & Pleurisy w/ CC", "base_rate": 6100.0, "relative_weight": 0.98, "outlier_threshold": 35000.0, "outlier_marginal_rate": 0.75}}, "percent_of_charges_rules": [{"category": "Medicaid Supplies", "revenue_code_prefix": "0270", "percent_allowable": 0.45}], "per_diem_rates": {"0110": 1100.0, "0200": 2100.0}, "contract_clauses": {"Section 1.4": "State Medicaid Fee Base: Reimbursed in accordance with the State Department of Health Fee Schedule.", "Section 2.3": "Prior Authorization Required: Select surgical procedures require documented state prior authorization.", "Section 3.2": "Timely Filing: Medicaid claims must be filed within 180 calendar days of service."}}}, "CMS-NCD-220.4": {"id": "CMS-NCD-220.4", "title": "Diagnostic Ultrasound in Cardiac Procedures", "type": "REIMBURSEMENT POLICY", "raw_source": "CMS_NCD_220_4_Cardiac_Diagnostic_Ultrasound.pdf", "json_source": "cms_lcd_ncd_policies.json", "raw_text": "CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)\nNational Coverage Determination (NCD) 220.4: Diagnostic Ultrasound in\nCardiac Procedures\nEffective Date: January 1, 2026 | Tracking Code: CMS-NCD-220.4\nTarget Procedure Codes: 93000, 93000-26, 93000-TC (Electrocardiogram and Cardiac Ultrasound)\nCoverage Criteria & Medical Necessity (Paragraph 3.1(a)):\nDiagnostic cardiac evaluation is covered when the primary clinical indication demonstrates medical necessity, defined\nas documented atherosclerotic heart disease (ICD-10 I25.10), heart failure (I50.9), essential hypertension (I10), or\nacute chest pain (R07.9). Services billed without a qualifying medical necessity diagnosis are denied under CARC\nCO-16.", "json_data": {"policy_id": "CMS-NCD-220.4", "policy_title": "Diagnostic Ultrasound in Cardiac Procedures", "policy_type": "CMS_NCD", "paragraph_id": "Paragraph 3.1(a)", "target_procedure_codes": ["93000", "93000-26", "93000-TC"], "rule_action": "ALLOW", "required_diagnosis_codes": ["I25.10", "I50.9", "R07.9", "I10"], "bundled_exclusive_codes": [], "required_modifiers": [], "citation_text": "CMS National Coverage Determination (NCD) 220.4, Paragraph 3.1(a): Diagnostic cardiac evaluation is covered when primary indication includes atherosclerotic heart disease (I25.10), heart failure (I50.9), or chest pain (R07.9).", "rule_description": "Medical necessity verification for diagnostic electrocardiograms and cardiac ultrasound.", "denial_carc": "CO-16"}}, "CMS-LCD-L33587": {"id": "CMS-LCD-L33587", "title": "Spinal Injections and Pain Interventions", "type": "REIMBURSEMENT POLICY", "raw_source": "CMS_LCD_L33587_Spinal_Injections_Interventions.pdf", "json_source": "cms_lcd_ncd_policies.json", "raw_text": "CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)\nLocal Coverage Determination (LCD) L33587: Spinal Injections for Pain\nInterventions\nParagraph 4.2(b) - Clinical Documentation Criteria:\nFacet joint and interventional spinal injections (CPT 64490, 64493) require prior authorization and documented failed\nconservative therapy with qualifying diagnosis (M54.5, M47.816). Non-qualifying claims deny with CARC CO-16.", "json_data": {"policy_id": "CMS-LCD-L33587", "policy_title": "Spinal Injections and Pain Interventions", "policy_type": "CMS_LCD", "paragraph_id": "Paragraph 4.2(b)", "target_procedure_codes": ["64490", "64493"], "rule_action": "ALLOW", "required_diagnosis_codes": ["M54.5", "M47.816"], "bundled_exclusive_codes": [], "required_modifiers": [], "citation_text": "CMS Local Coverage Determination (LCD) L33587, Paragraph 4.2(b): Interventional spine injections require documented failed conservative therapy and qualifying lumbar radiculopathy diagnosis.", "rule_description": "Facet injection medical necessity and prior authorization guidelines.", "denial_carc": "CO-16"}}, "PAYER-RP-042": {"id": "PAYER-RP-042", "title": "Multiple Procedure Payment Reduction (MPPR) for Surgery", "type": "REIMBURSEMENT POLICY", "raw_source": "PAYER_RP_042_Multiple_Procedure_Payment_Reduction.pdf", "json_source": "commercial_reimbursement_policies.json", "raw_text": "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-042\nMultiple Procedure Payment Reduction (MPPR) for Surgical Procedures\nParagraph 4.1 - Methodology and Application:\nWhen multiple surgical procedures are performed during the same operative session by the same provider, the\nhighest-valued procedure is reimbursed at 100% of the contracted fee schedule. The secondary and all subsequent\nqualifying surgical procedures (e.g. CPT 29882 billed with 29881) are reduced by fifty percent (50%). Modifier 51 or\nMPPR edits indicate the secondary procedure discount.", "json_data": {"policy_id": "PAYER-RP-042", "policy_title": "Multiple Procedure Payment Reduction (MPPR) for Surgery", "policy_type": "COMMERCIAL_REIMBURSEMENT", "paragraph_id": "Paragraph 4.1", "target_procedure_codes": ["29882", "29881"], "rule_action": "REDUCE_50", "required_diagnosis_codes": [], "bundled_exclusive_codes": [], "required_modifiers": ["51", "59"], "citation_text": "Commercial Reimbursement Policy RP-042, Paragraph 4.1: When multiple surgical procedures are performed during the same operative session, the highest-valued procedure is reimbursed at 100% and secondary procedures are reduced by 50%.", "rule_description": "Applies 50% discount to lower-ranked surgical claim lines when performed in conjunction with primary arthroscopy.", "denial_carc": null}}, "PAYER-RP-109": {"id": "PAYER-RP-109", "title": "Same-Day Evaluation & Management with Procedure (Modifier -25)", "type": "REIMBURSEMENT POLICY", "raw_source": "PAYER_RP_109_Same_Day_EM_Modifier_25.pdf", "json_source": "commercial_reimbursement_policies.json", "raw_text": "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-109\nSame-Day Evaluation & Management with Procedure (Modifier -25)\nParagraph 3.2 - Documentation Criteria:\nEvaluation and Management (E&M;) services (CPT 99213, 99214, 99215) billed on the same date of service as a\nminor surgical procedure are payable only when appended with Modifier -25 indicating a significant, separately\nidentifiable medical service. Claims lacking Modifier -25 are denied with CARC CO-16.", "json_data": {"policy_id": "PAYER-RP-109", "policy_title": "Same-Day Evaluation & Management with Procedure (Modifier -25)", "policy_type": "COMMERCIAL_REIMBURSEMENT", "paragraph_id": "Paragraph 3.2", "target_procedure_codes": ["99213", "99214", "99215"], "rule_action": "ALLOW", "required_diagnosis_codes": [], "bundled_exclusive_codes": [], "required_modifiers": ["25"], "citation_text": "Commercial Reimbursement Policy RP-109, Paragraph 3.2: E&M codes billed on the same day as a minor surgical procedure are payable only when appended with Modifier -25 indicating a significant, separately identifiable service.", "rule_description": "Modifier -25 verification for same-day office visit with procedure.", "denial_carc": "CO-16"}}, "PAYER-RP-018": {"id": "PAYER-RP-018", "title": "Incidental and Bundled Services Policy", "type": "REIMBURSEMENT POLICY", "raw_source": "PAYER_RP_018_Incidental_Bundled_Services.pdf", "json_source": "commercial_reimbursement_policies.json", "raw_text": "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-018\nIncidental and Bundled Medical Services Policy\nParagraph 5.1 - Specimen Handling Bundling:\nCPT 99000 (specimen handling) is an integral component of routine office visits and venipuncture. It is considered\nbundled and non-reimbursable. Disallowed line items receive CARC CO-97.", "json_data": {"policy_id": "PAYER-RP-018", "policy_title": "Incidental and Bundled Services Policy", "policy_type": "COMMERCIAL_REIMBURSEMENT", "paragraph_id": "Paragraph 5.1", "target_procedure_codes": ["99000"], "rule_action": "DENY", "required_diagnosis_codes": [], "bundled_exclusive_codes": ["36415", "99213", "99214"], "required_modifiers": [], "citation_text": "Commercial Reimbursement Policy RP-018, Paragraph 5.1: CPT 99000 (specimen handling) is an integral component of venipuncture and office encounters. It is bundled and non-reimbursable.", "rule_description": "Automated denial of bundled specimen handling fees under CARC CO-97.", "denial_carc": "CO-97"}}, "PAYER-RP-003": {"id": "PAYER-RP-003", "title": "Timely Filing Limit Adjudication Policy", "type": "REIMBURSEMENT POLICY", "raw_source": "PAYER_RP_003_Timely_Filing_Limit.pdf", "json_source": "commercial_reimbursement_policies.json", "raw_text": "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-003\nContractual Timely Filing Limits\nParagraph 1.2 - Commercial 90-Day Submission Deadline:\nClaims submitted later than 90 calendar days from the date of service are denied as untimely filing under CARC\nCO-29. Members are held harmless from billed charges.", "json_data": {"policy_id": "PAYER-RP-003", "policy_title": "Timely Filing Limit Adjudication Policy", "policy_type": "COMMERCIAL_REIMBURSEMENT", "paragraph_id": "Paragraph 1.2", "target_procedure_codes": [], "rule_action": "DENY", "required_diagnosis_codes": [], "bundled_exclusive_codes": [], "required_modifiers": [], "timely_filing_limit_days": 90, "citation_text": "Commercial Reimbursement Policy RP-003, Paragraph 1.2: Claims submitted past the 90-day contractual timely filing window are denied with CARC CO-29.", "rule_description": "Enforces 90-day submission deadline from the date of service.", "denial_carc": "CO-29"}}};
 
+    const ingestionJsonCache = new Map();
+
     function loadIngestionItem(key, doScroll) {
       const item = ingestionViewData[key];
       if (!item) return;
@@ -2206,7 +2304,12 @@ IEA*1*000000081~`
       if (rawViewer) rawViewer.value = item.raw_text;
 
       const jsonViewer = document.getElementById('ingestionJsonViewer');
-      if (jsonViewer) jsonViewer.value = JSON.stringify(item.json_data, null, 2);
+      if (jsonViewer) {
+        if (!ingestionJsonCache.has(key)) {
+          ingestionJsonCache.set(key, JSON.stringify(item.json_data, null, 2));
+        }
+        jsonViewer.value = ingestionJsonCache.get(key);
+      }
 
       document.querySelectorAll('#tab-ingestion .clickable-row').forEach(r => r.classList.remove('active-row'));
       const activeRow = document.getElementById('row-' + key);
@@ -2238,21 +2341,6 @@ IEA*1*000000081~`
       }
     }
 
-    function copyRawDocText() {
-      const ta = document.getElementById('ingestionRawViewer');
-      const text = ta ? ta.value : '';
-      const btn = document.getElementById('copyRawDocBtn');
-      copyToClipboard(text, btn, 'Copied Raw Text!');
-    }
-
-    function copyParsedJsonText() {
-      const ta = document.getElementById('ingestionJsonViewer');
-      const text = ta ? ta.value : '';
-      const btn = document.getElementById('copyParsedJsonBtn');
-      copyToClipboard(text, btn, 'Copied Parsed JSON!');
-    }
-
-    // Initialize Ingestion Dual-Pane Viewer on page load
     loadIngestionItem('CTR-COMM-2026', false);
 
   </script>

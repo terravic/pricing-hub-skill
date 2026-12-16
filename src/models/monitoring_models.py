@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Dict, Any
+from src.models._serialization import dataclass_to_dict
 
 
 class LoadStatus(str, Enum):
@@ -27,7 +28,7 @@ class AlertSeverity(str, Enum):
     CRITICAL = "CRITICAL"
 
 
-@dataclass
+@dataclass(slots=True)
 class PricingLoadRecord:
     load_id: str
     contract_id: str
@@ -53,27 +54,12 @@ class PricingLoadRecord:
         return min(100.0, max(0.0, pct))
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "load_id": self.load_id,
-            "contract_id": self.contract_id,
-            "line_of_business": self.line_of_business,
-            "total_claims": self.total_claims,
-            "loaded_claims": self.loaded_claims,
-            "failed_claims": self.failed_claims,
-            "status": self.status.value,
-            "bottleneck_reason": self.bottleneck_reason.value,
-            "bottleneck_details": self.bottleneck_details,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "target_sla_seconds": self.target_sla_seconds,
-            "elapsed_seconds": self.elapsed_seconds,
-            "completion_percentage": self.completion_percentage,
-            "estimated_completion_time": self.estimated_completion_time,
-            "is_sla_breached": self.is_sla_breached,
-        }
+        payload = dataclass_to_dict(self)
+        payload["completion_percentage"] = self.completion_percentage
+        return payload
 
 
-@dataclass
+@dataclass(slots=True)
 class PricingHubAlert:
     alert_id: str
     timestamp: str
@@ -85,13 +71,4 @@ class PricingHubAlert:
     action_required: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "alert_id": self.alert_id,
-            "timestamp": self.timestamp,
-            "severity": self.severity.value,
-            "alert_type": self.alert_type,
-            "message": self.message,
-            "load_id": self.load_id,
-            "claim_id": self.claim_id,
-            "action_required": self.action_required,
-        }
+        return dataclass_to_dict(self)

@@ -129,8 +129,8 @@ class PricingLoadTracker:
         record = self._require_load(load_id)
 
         record.updated_at = datetime.now(timezone.utc).isoformat()
-        record.estimated_completion_time = "STALLED"
         self._transition_to_stalled(record, reason, details, action_required)
+        record.estimated_completion_time = self.analyzer.calculate_eta(record)
         return record
 
     def mark_completed(self, load_id: str) -> PricingLoadRecord:
@@ -140,17 +140,17 @@ class PricingLoadTracker:
         self._clear_bottleneck(record, LoadStatus.LOADED)
         record.loaded_claims = max(0, record.total_claims - record.failed_claims)
         record.updated_at = datetime.now(timezone.utc).isoformat()
-        record.estimated_completion_time = "COMPLETED"
+        record.estimated_completion_time = self.analyzer.calculate_eta(record)
         return record
 
     def get_pipeline_summary(self) -> Dict[str, Any]:
         """Returns real-time pipeline status breakdown and bottleneck overview."""
-        counts = {"LOADED": 0, "OUTSTANDING": 0, "STALLED": 0}
+        counts = {status.value: 0 for status in LoadStatus}
         sla_breached = 0
         stalled_details = []
 
         for record in self.loads.values():
-            counts[record.status.value] = counts.get(record.status.value, 0) + 1
+            counts[record.status.value] += 1
             if record.is_sla_breached:
                 sla_breached += 1
             if record.status == LoadStatus.STALLED:

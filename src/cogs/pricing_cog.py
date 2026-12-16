@@ -7,6 +7,58 @@ from src.pricing_engine.pricing_router import PricingRouter
 from src.models.claim_models import Claim, ClaimLine, ClaimType, LineOfBusiness
 from src.models.pricing_models import ClaimLineDisposition, PricedClaim
 
+# Synthetic defaults used when single-line inter-cog integration payloads omit optional fields.
+_DEFAULT_PROC_CODE = "0001"
+_DEFAULT_INPATIENT_REV_CODE = "0110"
+_DEFAULT_SERVICE_DATE = "2026-01-15"
+_DEFAULT_FILING_DATE = "2026-02-01"
+_DEFAULT_DRG_DIAGNOSIS = "M16.11"
+_DEFAULT_PROF_DIAGNOSIS = "M23.22"
+
+
+def _build_single_line_claim(
+    claim_id: str,
+    member_context: Dict[str, Any],
+    contract_context: Dict[str, Any],
+    line_data: Dict[str, Any],
+) -> Claim:
+    lob = LineOfBusiness(member_context["line_of_business"])
+    drg_code = line_data.get("drg_code") or None
+    revenue_code = line_data.get("revenue_code") or (_DEFAULT_INPATIENT_REV_CODE if drg_code else None)
+    billed = float(line_data.get("billed_amount", 0.0))
+    service_type = str(line_data.get("service_type", "")).upper()
+    claim_type = (
+        ClaimType.FACILITY
+        if (drg_code or revenue_code or "FACILITY" in service_type)
+        else ClaimType.PROFESSIONAL
+    )
+    principal_diag = line_data.get("principal_diagnosis") or (
+        _DEFAULT_DRG_DIAGNOSIS if drg_code else _DEFAULT_PROF_DIAGNOSIS
+    )
+
+    line = ClaimLine(
+        line_number=1,
+        procedure_code=line_data.get("procedure_code") or _DEFAULT_PROC_CODE,
+        billed_amount=billed,
+        units=float(line_data.get("units", 1.0)),
+        drg_code=drg_code,
+        revenue_code=revenue_code,
+        modifiers=list(line_data.get("modifiers") or []),
+        service_date=line_data.get("service_date") or _DEFAULT_SERVICE_DATE,
+    )
+    return Claim(
+        claim_id=claim_id,
+        claim_type=claim_type,
+        line_of_business=lob,
+        member_id=member_context["member_id"],
+        billing_provider_npi=contract_context["provider_npi"],
+        rendering_provider_npi=contract_context["provider_npi"],
+        principal_diagnosis=principal_diag,
+        lines=[line],
+        total_billed_amount=billed,
+        filing_date=line_data.get("filing_date") or _DEFAULT_FILING_DATE,
+    )
+
 
 def _calculate_cost_share(
     priced: PricedClaim,
@@ -51,48 +103,7 @@ class PricingEngineCog:
         if not contract:
             raise ValueError(f"Contract {contract_context['resolved_contract_id']} not found.")
 
-        lob = LineOfBusiness(member_context["line_of_business"])
-        proc_code = line_data.get("procedure_code") or "0001"
-        drg_code = line_data.get("drg_code") or None
-        revenue_code = line_data.get("revenue_code") or ("0110" if drg_code else None)
-        billed = float(line_data.get("billed_amount", 0.0))
-        units = float(line_data.get("units", 1.0))
-        modifiers = list(line_data.get("modifiers") or [])
-        service_date = line_data.get("service_date") or "2026-01-15"
-        filing_date = line_data.get("filing_date") or "2026-02-01"
-        service_type = str(line_data.get("service_type", "")).upper()
-
-        claim_type = (
-            ClaimType.FACILITY
-            if (drg_code or revenue_code or "FACILITY" in service_type)
-            else ClaimType.PROFESSIONAL
-        )
-        principal_diag = line_data.get("principal_diagnosis") or ("M16.11" if drg_code else "M23.22")
-
-        line = ClaimLine(
-            line_number=1,
-            procedure_code=proc_code,
-            billed_amount=billed,
-            units=units,
-            drg_code=drg_code,
-            revenue_code=revenue_code,
-            modifiers=modifiers,
-            service_date=service_date,
-        )
-
-        claim = Claim(
-            claim_id=claim_id,
-            claim_type=claim_type,
-            line_of_business=lob,
-            member_id=member_context["member_id"],
-            billing_provider_npi=contract_context["provider_npi"],
-            rendering_provider_npi=contract_context["provider_npi"],
-            principal_diagnosis=principal_diag,
-            lines=[line],
-            total_billed_amount=billed,
-            filing_date=filing_date,
-        )
-
+        claim = _build_single_line_claim(claim_id, member_context, contract_context, line_data)
         policies = list(self.policy_parser.policies.values())
         priced = self.router.price_claim(claim, contract, policies)
 

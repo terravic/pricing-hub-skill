@@ -9,8 +9,9 @@ Produces:
 7. data/golden_dataset/ (100 Golden Claims with exact ground truth)
 """
 
-import json
+from collections import Counter
 import csv
+import json
 import os
 
 
@@ -1222,18 +1223,24 @@ def create_golden_dataset():
             ],
         })
 
-    # Save manifest and claim files
+    breakdown_counts = Counter(
+        f"{c['line_of_business'].lower()}_{c['claim_type'].lower()}" for c in claims
+    )
+    disp_counts = Counter(c["expected_disposition"] for c in claims)
     manifest = {
         "dataset_name": "Pricing Hub 100-Claim Golden Dataset",
         "version": "1.0.0",
         "total_claims": len(claims),
         "breakdown": {
-            "commercial_professional": 25,
-            "commercial_facility": 20,
-            "medicare_professional": 20,
-            "medicare_facility": 15,
-            "medicaid_professional": 10,
-            "medicaid_facility": 10,
+            key: breakdown_counts[key]
+            for key in (
+                "commercial_professional",
+                "commercial_facility",
+                "medicare_professional",
+                "medicare_facility",
+                "medicaid_professional",
+                "medicaid_facility",
+            )
         },
         "supported_methodologies": [
             "FEE_SCHEDULE",
@@ -1243,9 +1250,7 @@ def create_golden_dataset():
             "BUNDLED_PACKAGE",
         ],
         "disposition_counts": {
-            "PAID": 85,
-            "DENIED": 10,
-            "SUSPENDED": 5,
+            disp: disp_counts[disp] for disp in ("PAID", "DENIED", "SUSPENDED")
         },
     }
 

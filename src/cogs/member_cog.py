@@ -1,20 +1,14 @@
 """Member Pick Cog Simulator."""
 
-import json
-import os
 from typing import Dict, Any, Optional
-from src.config import resolve_data_path
+from src.cogs._store import load_member_benefits
 
 
 class MemberPickCog:
     """Resolves member eligibility, plan enrollment, and line of business."""
 
     def __init__(self, benefits_file: Optional[str] = None):
-        path = benefits_file or resolve_data_path("benefits", "member_benefits_accumulators.json")
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Benefits file not found: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            self.members: Dict[str, Any] = json.load(f)
+        self.members: Dict[str, Any] = load_member_benefits(benefits_file)
 
     def resolve_member(self, member_id: str) -> Optional[Dict[str, Any]]:
         record = self.members.get(member_id)

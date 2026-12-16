@@ -1,11 +1,11 @@
 """Contract and Rate Card Ingestion Parser."""
 
 from datetime import date
-import json
-import os
+from pathlib import Path
 import re
 from typing import Dict, List, Any, Tuple, Optional
-import yaml
+from src.config import parse_iso_date
+from src.ingestion._io import STRUCTURED_EXTENSIONS, extract_pdf_text, load_structured_file
 from src.models.contract_models import ContractRateCard, DRGRule, PercentOfChargesRule, MPPRRule
 from src.models.claim_models import LineOfBusiness
 
@@ -27,29 +27,43 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _parse_iso_date(value: Any) -> Optional[date]:
-    # Guard length because Python 3.11+ date.fromisoformat accepts compact YYYYMMDD.
-    if not isinstance(value, str) or len(value) != 10:
-        return None
+def _try_parse_iso_date(value: Any) -> Optional[date]:
     try:
-        return date.fromisoformat(value)
+        return parse_iso_date(value)
     except ValueError:
         return None
 
 
-def _parse_fee_schedule(raw: Any, errors: List[str]) -> Dict[str, float]:
-    fee_schedule: Dict[str, float] = {}
+def _parse_rate_map(
+    raw: Any,
+    field_name: str,
+    code_label: str,
+    errors: List[str],
+    *,
+    split_invalid_messages: bool = False,
+) -> Dict[str, float]:
+    rates: Dict[str, float] = {}
     if not isinstance(raw, dict):
-        errors.append("Field 'fee_schedule' must be a mapping")
-        return fee_schedule
+        errors.append(f"Field '{field_name}' must be a mapping")
+        return rates
     for code, rate in raw.items():
         if not _is_number(rate):
-            errors.append(f"Non-numeric rate encountered for CPT/HCPCS {code}: {rate}")
+            msg = (
+                f"Non-numeric rate encountered for {code_label} {code}: {rate}"
+                if split_invalid_messages
+                else f"Invalid {code_label} {code}: {rate}"
+            )
+            errors.append(msg)
         elif rate < 0:
-            errors.append(f"Negative rate encountered for CPT/HCPCS {code}: {rate}")
+            msg = (
+                f"Negative rate encountered for {code_label} {code}: {rate}"
+                if split_invalid_messages
+                else f"Invalid {code_label} {code}: {rate}"
+            )
+            errors.append(msg)
         else:
-            fee_schedule[str(code)] = float(rate)
-    return fee_schedule
+            rates[str(code)] = float(rate)
+    return rates
 
 
 def _parse_drg_rules(raw: Any, errors: List[str]) -> Dict[str, DRGRule]:
@@ -96,19 +110,6 @@ def _parse_poc_rules(raw: Any, errors: List[str]) -> List[PercentOfChargesRule]:
     return poc_rules
 
 
-def _parse_per_diem_rates(raw: Any, errors: List[str]) -> Dict[str, float]:
-    per_diem_rates: Dict[str, float] = {}
-    if not isinstance(raw, dict):
-        errors.append("Field 'per_diem_rates' must be a mapping")
-        return per_diem_rates
-    for rev_code, rate in raw.items():
-        if not _is_number(rate) or rate < 0:
-            errors.append(f"Invalid per diem rate for revenue code {rev_code}: {rate}")
-        else:
-            per_diem_rates[str(rev_code)] = float(rate)
-    return per_diem_rates
-
-
 def _parse_mppr_rule(raw: Any, errors: List[str]) -> MPPRRule:
     if raw is None:
         return MPPRRule()
@@ -127,25 +128,38 @@ def _parse_mppr_rule(raw: Any, errors: List[str]) -> MPPRRule:
     return mppr_rule
 
 
+def _extract_pdf_date_range(full_text: str) -> Optional[Tuple[str, str]]:
+    date_range_match = _DATE_RANGE_RE.search(full_text)
+    if date_range_match:
+        return date_range_match.group(1), date_range_match.group(2)
+    year_match = _YEAR_RE.search(full_text)
+    if not year_match:
+        return None
+    year = year_match.group(1)
+    return f"{year}-01-01", f"{year}-12-31"
+
+
 class ContractParser:
     """Parses and normalizes provider contracts, fee schedules, and rate cards."""
 
     def __init__(self):
         self.contracts: Dict[str, ContractRateCard] = {}
         self.provider_contract_index: Dict[str, str] = {}  # NPI -> Contract ID (last registered)
+        self._npi_contract_history: Dict[str, List[str]] = {}
         self._npi_lob_windows: Dict[Tuple[str, LineOfBusiness], List[Tuple[str, date, date]]] = {}
 
     def parse_file(self, file_path: str) -> Tuple[Optional[ContractRateCard], List[str]]:
         """Parses a contract file (JSON, YAML, or PDF) and validates schema, rates, and dates."""
-        if not os.path.exists(file_path):
-            return None, [f"Contract file not found: {file_path}"]
+        path = Path(file_path)
+        if path.suffix.lower() == ".pdf":
+            if not path.exists():
+                return None, [f"Contract file not found: {file_path}"]
+            return self.parse_pdf_contract(file_path)
 
         try:
-            lower = file_path.lower()
-            if lower.endswith(".pdf"):
-                return self.parse_pdf_contract(file_path)
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) if lower.endswith((".yaml", ".yml")) else json.load(f)
+            data = load_structured_file(path)
+        except FileNotFoundError:
+            return None, [f"Contract file not found: {file_path}"]
         except Exception as e:
             return None, [f"Failed to parse file syntax: {str(e)}"]
 
@@ -177,29 +191,28 @@ class ContractParser:
             )
 
     def _unindex_contract(self, previous: ContractRateCard) -> None:
-        """Removes index entries for an overwritten contract_id and restores any fallback NPI owner."""
+        """Removes index entries for an overwritten contract_id and restores any fallback NPI owner in O(1)."""
+        prev_id = previous.contract_id
         for prev_npi in dict.fromkeys(previous.provider_npi_list):
             key = (prev_npi, previous.line_of_business)
             windows = self._npi_lob_windows.get(key)
             if windows:
-                remaining = [w for w in windows if w[0] != previous.contract_id]
+                remaining = [w for w in windows if w[0] != prev_id]
                 if remaining:
                     self._npi_lob_windows[key] = remaining
                 else:
                     del self._npi_lob_windows[key]
-            if self.provider_contract_index.get(prev_npi) == previous.contract_id:
-                fallback_id = next(
-                    (
-                        c.contract_id
-                        for c in reversed(self.contracts.values())
-                        if c.contract_id != previous.contract_id and prev_npi in c.provider_npi_list
-                    ),
-                    None,
-                )
-                if fallback_id is not None:
-                    self.provider_contract_index[prev_npi] = fallback_id
-                else:
-                    del self.provider_contract_index[prev_npi]
+
+            history = self._npi_contract_history.get(prev_npi)
+            if history is None:
+                continue
+            remaining_ids = [cid for cid in history if cid != prev_id]
+            if remaining_ids:
+                self._npi_contract_history[prev_npi] = remaining_ids
+                self.provider_contract_index[prev_npi] = remaining_ids[-1]
+            else:
+                del self._npi_contract_history[prev_npi]
+                self.provider_contract_index.pop(prev_npi, None)
 
     def _index_contract(self, card: ContractRateCard, start_dt: date, end_dt: date) -> None:
         previous = self.contracts.get(card.contract_id)
@@ -209,6 +222,7 @@ class ContractParser:
         self.contracts[card.contract_id] = card
         for npi in dict.fromkeys(card.provider_npi_list):
             self.provider_contract_index[npi] = card.contract_id
+            self._npi_contract_history.setdefault(npi, []).append(card.contract_id)
             key = (npi, card.line_of_business)
             self._npi_lob_windows.setdefault(key, []).append((card.contract_id, start_dt, end_dt))
 
@@ -227,8 +241,8 @@ class ContractParser:
         except ValueError:
             return None, [f"Invalid Line of Business: '{data['line_of_business']}'"]
 
-        start_dt = _parse_iso_date(data["effective_start"])
-        end_dt = _parse_iso_date(data["effective_end"])
+        start_dt = _try_parse_iso_date(data["effective_start"])
+        end_dt = _try_parse_iso_date(data["effective_end"])
         if start_dt is None:
             errors.append(f"Invalid effective_start date (expected YYYY-MM-DD): '{data['effective_start']}'")
         if end_dt is None:
@@ -238,10 +252,14 @@ class ContractParser:
                 f"effective_start '{data['effective_start']}' must be on or before effective_end '{data['effective_end']}'"
             )
 
-        fee_schedule = _parse_fee_schedule(data.get("fee_schedule", {}), errors)
+        fee_schedule = _parse_rate_map(
+            data.get("fee_schedule", {}), "fee_schedule", "CPT/HCPCS", errors, split_invalid_messages=True
+        )
         drg_rules = _parse_drg_rules(data.get("drg_rules", {}), errors)
         poc_rules = _parse_poc_rules(data.get("percent_of_charges_rules", []), errors)
-        per_diem_rates = _parse_per_diem_rates(data.get("per_diem_rates", {}), errors)
+        per_diem_rates = _parse_rate_map(
+            data.get("per_diem_rates", {}), "per_diem_rates", "per diem rate for revenue code", errors
+        )
         mppr_rule = _parse_mppr_rule(data.get("mppr_rule"), errors)
 
         raw_npis = data.get("provider_npi_list", [])
@@ -255,7 +273,6 @@ class ContractParser:
         if start_dt is not None and end_dt is not None:
             self._check_date_overlaps(contract_id, lob, start_dt, end_dt, provider_npis, errors)
 
-        # Fail closed: never register invalid contracts
         if errors:
             return None, errors
 
@@ -280,95 +297,87 @@ class ContractParser:
         """Extracts contract text and rate schedules from a PDF contract document."""
         import pypdf
 
+        path = Path(file_path)
         # Open PdfReader upfront so unreadable/corrupt PDFs fail closed even with a companion JSON.
         try:
-            reader = pypdf.PdfReader(file_path)
+            reader = pypdf.PdfReader(str(path))
         except Exception as e:
             return None, [f"Failed to read PDF file: {str(e)}"]
 
-        base, _ = os.path.splitext(file_path)
-        json_companion = f"{base}.json"
-        if os.path.exists(json_companion):
-            card, errs = self.parse_file(json_companion)
+        json_companion = path.with_suffix(".json")
+        if json_companion.exists():
+            card, errs = self.parse_file(str(json_companion))
             if card:
-                card.contract_clauses["PDF_DOCUMENT_SOURCE"] = os.path.basename(file_path)
+                card.contract_clauses["PDF_DOCUMENT_SOURCE"] = path.name
                 return card, errs
             return None, errs
 
         try:
-            full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
+            full_text = extract_pdf_text(reader)
         except Exception as e:
             return None, [f"Failed to read PDF file: {str(e)}"]
 
-        extracted = self._extract_contract_from_pdf_text(full_text, file_path)
+        extracted = self._extract_contract_from_pdf_text(full_text, path)
         if extracted is None:
             return None, [
-                f"Standalone PDF '{os.path.basename(file_path)}' lacks structured contract metadata "
+                f"Standalone PDF '{path.name}' lacks structured contract metadata "
                 "(Contract Reference and Effective Dates) and has no companion JSON rate card."
             ]
         return self._validate_and_register(extracted)
 
-    def _extract_contract_from_pdf_text(self, full_text: str, file_path: str) -> Optional[Dict[str, Any]]:
+    def _extract_contract_from_pdf_text(self, full_text: str, path: Path) -> Optional[Dict[str, Any]]:
         """Best-effort structured extraction for standalone contract PDFs."""
         ref_match = _CONTRACT_REF_RE.search(full_text)
         if not ref_match:
             return None
 
-        contract_id = ref_match.group(1)
         upper = full_text.upper()
-        if "MEDICAID" in upper:
-            lob = LineOfBusiness.MEDICAID.value
-        elif "MEDICARE" in upper:
-            lob = LineOfBusiness.MEDICARE.value
-        elif "COMMERCIAL" in upper:
-            lob = LineOfBusiness.COMMERCIAL.value
-        else:
+        lob = next(
+            (candidate.value for candidate in (LineOfBusiness.MEDICAID, LineOfBusiness.MEDICARE, LineOfBusiness.COMMERCIAL) if candidate.value in upper),
+            None,
+        )
+        if lob is None:
             return None
 
-        date_range_match = _DATE_RANGE_RE.search(full_text)
-        if date_range_match:
-            eff_start, eff_end = date_range_match.group(1), date_range_match.group(2)
-        else:
-            year_match = _YEAR_RE.search(full_text)
-            if not year_match:
-                return None
-            eff_start, eff_end = f"{year_match.group(1)}-01-01", f"{year_match.group(1)}-12-31"
+        date_range = _extract_pdf_date_range(full_text)
+        if date_range is None:
+            return None
+        eff_start, eff_end = date_range
 
-        npis = _NPI_RE.findall(full_text)
         fee_schedule = {
             code: float(amount.replace(",", ""))
             for code, amount in _FEE_LINE_RE.findall(full_text)
         }
 
         return {
-            "contract_id": contract_id,
-            "contract_name": os.path.splitext(os.path.basename(file_path))[0].replace("_", " ").title(),
+            "contract_id": ref_match.group(1),
+            "contract_name": path.stem.replace("_", " ").title(),
             "line_of_business": lob,
-            "provider_npi_list": list(dict.fromkeys(npis)),
+            "provider_npi_list": list(dict.fromkeys(_NPI_RE.findall(full_text))),
             "effective_start": eff_start,
             "effective_end": eff_end,
             "fee_schedule": fee_schedule,
-            "contract_clauses": {"PDF_DOCUMENT_SOURCE": os.path.basename(file_path)},
+            "contract_clauses": {"PDF_DOCUMENT_SOURCE": path.name},
         }
 
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all contract files in a directory."""
-        results = {"loaded": 0, "failed": 0, "contracts": [], "errors": {}}
-        if not os.path.exists(dir_path):
+        results: Dict[str, Any] = {"loaded": 0, "failed": 0, "contracts": [], "errors": {}}
+        directory = Path(dir_path)
+        if not directory.exists():
             results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
             return results
 
-        for filename in sorted(os.listdir(dir_path)):
-            if not filename.lower().endswith((".json", ".yaml", ".yml")):
+        for entry in sorted(directory.iterdir(), key=lambda p: p.name):
+            if entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
                 continue
-            filepath = os.path.join(dir_path, filename)
-            contract, errs = self.parse_file(filepath)
+            contract, errs = self.parse_file(str(entry))
             if contract:
                 results["loaded"] += 1
                 results["contracts"].append(contract.contract_id)
             else:
                 results["failed"] += 1
-                results["errors"][filename] = errs
+                results["errors"][entry.name] = errs
 
         return results
 

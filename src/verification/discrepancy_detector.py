@@ -8,6 +8,35 @@ from src.models.pricing_models import (
     DiscrepancyType,
 )
 
+CLAIM_LEVEL_LINE_NUMBER = 0
+
+
+def _build_discrepancy(
+    *,
+    claim_id: str,
+    line_number: int,
+    discrepancy_type: DiscrepancyType,
+    expected_allowable: float,
+    calculated_allowable: float,
+    variance_amount: float,
+    variance_percentage: float,
+    expected_disp: str,
+    calculated_disp: str,
+    root_cause: str,
+) -> ClaimDiscrepancy:
+    return ClaimDiscrepancy(
+        claim_id=claim_id,
+        line_number=line_number,
+        discrepancy_type=discrepancy_type,
+        expected_allowable=expected_allowable,
+        calculated_allowable=calculated_allowable,
+        variance_amount=variance_amount,
+        variance_percentage=variance_percentage,
+        expected_disposition=expected_disp,
+        calculated_disposition=calculated_disp,
+        root_cause=root_cause,
+    )
+
 
 class DiscrepancyDetector:
     """Compares calculated pricing results against expected ground-truth outcomes to detect variances."""
@@ -44,13 +73,10 @@ class DiscrepancyDetector:
         if diff > self.allowable_tolerance:
             return True
         # Ignore 1-cent rounding noise on relative variance when allowable_tolerance is widened above $0.01.
-        if expected > 0 and diff > 0.01 and (diff / expected) > self.max_variance_tolerance:
-            return True
-        return False
+        return expected > 0 and diff > 0.01 and (diff / expected) > self.max_variance_tolerance
 
-    def _append_discrepancies(
+    def _check_level(
         self,
-        discrepancies: List[ClaimDiscrepancy],
         *,
         claim_id: str,
         line_number: int,
@@ -58,22 +84,20 @@ class DiscrepancyDetector:
         calculated_allowable: float,
         expected_disp: str,
         calculated_disp: str,
-        procedure_code: Optional[str] = None,
-    ) -> None:
+        scope_label: str,
+        allowable_reason_prefix: str,
+        include_delta_suffix: bool = False,
+    ) -> List[ClaimDiscrepancy]:
+        found: List[ClaimDiscrepancy] = []
         diff = round(abs(calculated_allowable - expected_allowable), 2)
         if self._exceeds_tolerance(diff, expected_allowable):
             pct = round((diff / expected_allowable * 100.0) if expected_allowable > 0 else 100.0, 4)
-            if line_number == 0:
-                reason = (
-                    f"Total allowable discrepancy: Expected ${expected_allowable:,.2f} vs "
-                    f"Calculated ${calculated_allowable:,.2f} (Delta: ${diff:,.2f})"
-                )
-            else:
-                reason = (
-                    f"Line {line_number} allowable mismatch for CPT {procedure_code}: "
-                    f"Expected ${expected_allowable:,.2f} vs Calculated ${calculated_allowable:,.2f}"
-                )
-            discrepancies.append(ClaimDiscrepancy(
+            delta_suffix = f" (Delta: ${diff:,.2f})" if include_delta_suffix else ""
+            reason = (
+                f"{allowable_reason_prefix}: Expected ${expected_allowable:,.2f} vs "
+                f"Calculated ${calculated_allowable:,.2f}{delta_suffix}"
+            )
+            found.append(_build_discrepancy(
                 claim_id=claim_id,
                 line_number=line_number,
                 discrepancy_type=DiscrepancyType.ALLOWABLE_MISMATCH,
@@ -81,14 +105,13 @@ class DiscrepancyDetector:
                 calculated_allowable=calculated_allowable,
                 variance_amount=diff,
                 variance_percentage=pct,
-                expected_disposition=expected_disp,
-                calculated_disposition=calculated_disp,
+                expected_disp=expected_disp,
+                calculated_disp=calculated_disp,
                 root_cause=reason,
             ))
 
         if calculated_disp != expected_disp:
-            scope_label = "Overall" if line_number == 0 else f"Line {line_number}"
-            discrepancies.append(ClaimDiscrepancy(
+            found.append(_build_discrepancy(
                 claim_id=claim_id,
                 line_number=line_number,
                 discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
@@ -96,10 +119,11 @@ class DiscrepancyDetector:
                 calculated_allowable=calculated_allowable,
                 variance_amount=diff,
                 variance_percentage=0.0,
-                expected_disposition=expected_disp,
-                calculated_disposition=calculated_disp,
+                expected_disp=expected_disp,
+                calculated_disp=calculated_disp,
                 root_cause=f"{scope_label} disposition mismatch: Expected {expected_disp} but got {calculated_disp}",
             ))
+        return found
 
     def compare_claim(
         self,
@@ -110,15 +134,16 @@ class DiscrepancyDetector:
         if not self.has_ground_truth(ground_truth):
             return []
 
-        discrepancies: List[ClaimDiscrepancy] = []
-        self._append_discrepancies(
-            discrepancies,
+        discrepancies = self._check_level(
             claim_id=calculated.claim_id,
-            line_number=0,  # 0 indicates claim-level
+            line_number=CLAIM_LEVEL_LINE_NUMBER,
             expected_allowable=self.extract_expected_allowable(ground_truth),
             calculated_allowable=calculated.total_allowable,
             expected_disp=str(ground_truth.get("expected_disposition", "PAID")).upper(),
             calculated_disp=calculated.overall_disposition.value,
+            scope_label="Overall",
+            allowable_reason_prefix="Total allowable discrepancy",
+            include_delta_suffix=True,
         )
 
         line_expectations = {
@@ -129,15 +154,15 @@ class DiscrepancyDetector:
             if not exp_line:
                 continue
             raw_line_exp = exp_line.get("expected_allowable")
-            self._append_discrepancies(
-                discrepancies,
+            discrepancies.extend(self._check_level(
                 claim_id=calculated.claim_id,
                 line_number=calc_line.line_number,
                 expected_allowable=float(0.0 if raw_line_exp is None else raw_line_exp),
                 calculated_allowable=calc_line.allowable_amount,
                 expected_disp=str(exp_line.get("expected_disposition", "PAID")).upper(),
                 calculated_disp=calc_line.disposition.value,
-                procedure_code=calc_line.procedure_code,
-            )
+                scope_label=f"Line {calc_line.line_number}",
+                allowable_reason_prefix=f"Line {calc_line.line_number} allowable mismatch for CPT {calc_line.procedure_code}",
+            ))
 
         return discrepancies

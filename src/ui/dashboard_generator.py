@@ -4,17 +4,17 @@ Reads the read-only template at src/ui/dashboard.html and writes an adapted inte
 dashboard to output/dashboard.html without mutating the source template in place.
 """
 
+from functools import lru_cache
 import html
-import os
 from pathlib import Path
 import re
 from typing import Optional, Dict, Any, Tuple
 from src.config import REPO_ROOT
 
-PROJECT_ROOT = str(REPO_ROOT)
 DASHBOARD_PATH = str(REPO_ROOT / "src" / "ui" / "dashboard.html")
 
 _X12_EXTENSIONS = (".x12", ".edi")
+_DOC_EXTENSIONS = (".pdf", ".json", ".yaml", ".yml")
 _VERIFICATION_KEYWORDS = ("claim", "x12", "edi", "verification", "parity", "audit")
 _TASK_ROUTES: Tuple[Tuple[Tuple[str, ...], str, str, str], ...] = (
     (
@@ -57,6 +57,46 @@ _OPTION_SELECTED_RE = re.compile(r'<option value="([0-9a-zA-Z_-]+)" selected>')
 _LOAD_CLAIM_ITEM_RE = re.compile(r"loadClaimItem\('[0-9a-zA-Z_-]+', false\);")
 
 
+@lru_cache(maxsize=4)
+def _read_template_cached(template_path: str, mtime_ns: int) -> str:
+    return Path(template_path).read_text(encoding="utf-8")
+
+
+def _load_dashboard_template() -> str:
+    template = Path(DASHBOARD_PATH)
+    try:
+        mtime_ns = template.stat().st_mtime_ns
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Dashboard template not found at {DASHBOARD_PATH}") from exc
+    return _read_template_cached(DASHBOARD_PATH, mtime_ns)
+
+
+def _infer_route(
+    file_base: str,
+    file_lower: str,
+    claims_file: Optional[str],
+    task_lower: str,
+) -> Tuple[str, str, str]:
+    is_verification_task = any(k in task_lower for k in _VERIFICATION_KEYWORDS)
+
+    if file_lower.endswith(_X12_EXTENSIONS):
+        return "tab-verification", f"Task: Claim .X12 Ingestion • Target: {file_base}", "EDI Evaluated"
+    if "golden" in file_lower:
+        return "tab-verification", f"Task: Batch Parity Verification • Target: {file_base}", "Parity Verified"
+    if claims_file or (file_base and (is_verification_task or "x12" in file_lower or "claim" in file_lower)):
+        title = f"Task: Claim Verification • Target: {file_base}" if file_base else "Task: Claim Ingestion & Verification Parity"
+        return "tab-verification", title, "Claims Evaluated"
+    if file_lower.endswith(_DOC_EXTENSIONS):
+        if any(k in file_lower for k in ("policy", "ncd", "lcd", "rule")):
+            return "tab-ingestion", f"Task: Clinical Policy Ingestion • Target: {file_base}", "Policy Parsed"
+        return "tab-ingestion", f"Task: Provider Contract Ingestion • Target: {file_base}", "Contract Parsed"
+
+    for keywords, tab, title, badge in _TASK_ROUTES:
+        if any(k in task_lower for k in keywords):
+            return tab, title, badge
+    return "tab-ingestion", "Task: Pricing Hub Process Inspector", "Analysis Ready"
+
+
 def _resolve_dashboard_context(
     file_base: str,
     file_lower: str,
@@ -65,27 +105,7 @@ def _resolve_dashboard_context(
     query_title: Optional[str],
 ) -> Tuple[str, str, str]:
     """Resolves (target_tab, task_title, badge_text), honoring task_type before generic .json."""
-    task_lower = (task_type or "general").lower()
-    is_verification_task = any(k in task_lower for k in _VERIFICATION_KEYWORDS)
-
-    if file_lower.endswith(_X12_EXTENSIONS):
-        tab, title, badge = "tab-verification", f"Task: Claim .X12 Ingestion • Target: {file_base}", "EDI Evaluated"
-    elif "golden" in file_lower:
-        tab, title, badge = "tab-verification", f"Task: Batch Parity Verification • Target: {file_base}", "Parity Verified"
-    elif claims_file or (file_base and (is_verification_task or "x12" in file_lower or "claim" in file_lower)):
-        title = f"Task: Claim Verification • Target: {file_base}" if file_base else "Task: Claim Ingestion & Verification Parity"
-        tab, badge = "tab-verification", "Claims Evaluated"
-    elif file_lower.endswith((".pdf", ".json", ".yaml", ".yml")):
-        if any(k in file_lower for k in ("policy", "ncd", "lcd", "rule")):
-            tab, title, badge = "tab-ingestion", f"Task: Clinical Policy Ingestion • Target: {file_base}", "Policy Parsed"
-        else:
-            tab, title, badge = "tab-ingestion", f"Task: Provider Contract Ingestion • Target: {file_base}", "Contract Parsed"
-    else:
-        tab, title, badge = next(
-            ((t, ttl, bdg) for keywords, t, ttl, bdg in _TASK_ROUTES if any(k in task_lower for k in keywords)),
-            ("tab-ingestion", "Task: Pricing Hub Process Inspector", "Analysis Ready"),
-        )
-
+    tab, title, badge = _infer_route(file_base, file_lower, claims_file, (task_type or "general").lower())
     if query_title:
         return tab, query_title, "Inquiry Analyzed"
     return tab, title, badge
@@ -98,9 +118,9 @@ def _select_x12_sample(content: str, file_lower: str) -> str:
         sample_key = "837d"
     else:
         sample_key = "837p"
-    content = _OPTION_SELECTED_RE.sub(r'<option value="\1">', content)
-    content = content.replace(f'<option value="{sample_key}">', f'<option value="{sample_key}" selected>')
-    return _LOAD_CLAIM_ITEM_RE.sub(lambda _: f"loadClaimItem('{sample_key}', false);", content)
+    content = _OPTION_SELECTED_RE.sub(r'<option value="\1">', content, count=1)
+    content = content.replace(f'<option value="{sample_key}">', f'<option value="{sample_key}" selected>', 1)
+    return _LOAD_CLAIM_ITEM_RE.sub(lambda _: f"loadClaimItem('{sample_key}', false);", content, count=1)
 
 
 def _write_text(path: Path, content: str) -> None:
@@ -108,29 +128,29 @@ def _write_text(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
+def _format_results_summary(results: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not isinstance(results, dict):
+        return None
+    if "total_claims" in results:
+        total = results.get("total_claims", 0)
+        passed = results.get("passed_claims", 0)
+        failed = results.get("failed_claims", 0)
+        rate = results.get("concordance_rate")
+        if rate is not None:
+            return f"Claims: {passed}/{total} passed ({rate}% concordance, {failed} failed)"
+        return f"Claims adjudicated: {total} ({failed} failed)"
+    if "loaded" in results:
+        return f"Contracts loaded: {results.get('loaded', 0)}, failed: {results.get('failed', 0)}"
+    return None
+
+
 def _build_summary_text(
     results: Optional[Dict[str, Any]],
     custom_notes: Optional[str],
 ) -> str:
     """Formats an optional plain-text summary from execution results and notes."""
-    parts = []
-    if isinstance(results, dict):
-        if "total_claims" in results:
-            total = results.get("total_claims", 0)
-            passed = results.get("passed_claims", 0)
-            failed = results.get("failed_claims", 0)
-            rate = results.get("concordance_rate")
-            if rate is not None:
-                parts.append(f"Claims: {passed}/{total} passed ({rate}% concordance, {failed} failed)")
-            else:
-                parts.append(f"Claims adjudicated: {total} ({failed} failed)")
-        elif "loaded" in results:
-            parts.append(
-                f"Contracts loaded: {results.get('loaded', 0)}, failed: {results.get('failed', 0)}"
-            )
-    if custom_notes:
-        parts.append(str(custom_notes).strip())
-    return " | ".join(p for p in parts if p)
+    parts = [p for p in (_format_results_summary(results), str(custom_notes).strip() if custom_notes else "") if p]
+    return " | ".join(parts)
 
 
 def generate_dashboard(
@@ -149,14 +169,10 @@ def generate_dashboard(
     against HTML/XSS injection, and uses callable regex replacements so backslashes
     and newlines never corrupt the template.
     """
-    if not os.path.exists(DASHBOARD_PATH):
-        raise FileNotFoundError(f"Dashboard template not found at {DASHBOARD_PATH}")
+    content = _load_dashboard_template()
 
-    with open(DASHBOARD_PATH, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    effective_file = os.path.normpath(input_file or claims_file) if (input_file or claims_file) else ""
-    file_base = os.path.basename(effective_file) if effective_file else ""
+    raw_file = input_file or claims_file
+    file_base = Path(raw_file).name if raw_file else ""
     file_lower = file_base.lower()
 
     target_tab, task_title, badge_text = _resolve_dashboard_context(
@@ -164,19 +180,20 @@ def generate_dashboard(
     )
     summary_text = _build_summary_text(results, custom_notes)
 
-    content = content.replace('<button class="tab-btn active"', '<button class="tab-btn"')
+    content = content.replace('<button class="tab-btn active"', '<button class="tab-btn"', 1)
     content = content.replace(
         f'<button class="tab-btn" onclick="switchTab(\'{target_tab}\')">',
         f'<button class="tab-btn active" onclick="switchTab(\'{target_tab}\')">',
+        1,
     )
 
-    content = _TAB_PANEL_ACTIVE_RE.sub(r'<div id="\1" class="tab-panel"', content)
+    content = _TAB_PANEL_ACTIVE_RE.sub(r'<div id="\1" class="tab-panel"', content, count=1)
     content = content.replace(
         f'<div id="{target_tab}" class="tab-panel"',
         f'<div id="{target_tab}" class="tab-panel active"',
+        1,
     )
 
-    # Escape dynamic banner content and use callable replacements with re.DOTALL
     safe_title = html.escape(task_title, quote=True)
     safe_badge = html.escape(badge_text, quote=True)
     safe_summary = html.escape(summary_text, quote=True)
@@ -200,7 +217,6 @@ def generate_dashboard(
     if file_lower.endswith(_X12_EXTENSIONS):
         content = _select_x12_sample(content, file_lower)
 
-    # Never overwrite src/ui/dashboard.html; write only to output destination
     if output_path:
         _write_text(Path(output_path), content)
         return output_path

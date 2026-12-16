@@ -17,22 +17,34 @@ class FeeScheduleCalculator:
         Returns (allowable_amount, calculation_metadata).
         """
         proc_code = line.procedure_code
-        modifiers = line.modifiers or []
+        modifiers = line.modifiers
+        fee_schedule = contract.fee_schedule
 
-        # Check for split modifiers 26 (Professional) or TC (Technical)
         target_key = proc_code
-        split_applied = None
-        if "26" in modifiers and f"{proc_code}-26" in contract.fee_schedule:
-            target_key = f"{proc_code}-26"
-            split_applied = "26 - Professional Component"
-        elif "TC" in modifiers and f"{proc_code}-TC" in contract.fee_schedule:
-            target_key = f"{proc_code}-TC"
-            split_applied = "TC - Technical Component"
+        split_applied: Optional[str] = None
+        base_rate: Optional[float] = None
 
-        if target_key not in contract.fee_schedule:
-            return None, {"reason": f"Procedure {proc_code} not found in fee schedule"}
+        if modifiers:
+            if "26" in modifiers:
+                key_26 = f"{proc_code}-26"
+                rate_26 = fee_schedule.get(key_26)
+                if rate_26 is not None:
+                    target_key = key_26
+                    base_rate = rate_26
+                    split_applied = "26 - Professional Component"
+            elif "TC" in modifiers:
+                key_tc = f"{proc_code}-TC"
+                rate_tc = fee_schedule.get(key_tc)
+                if rate_tc is not None:
+                    target_key = key_tc
+                    base_rate = rate_tc
+                    split_applied = "TC - Technical Component"
 
-        base_rate = contract.fee_schedule[target_key]
+        if base_rate is None:
+            base_rate = fee_schedule.get(proc_code)
+            if base_rate is None:
+                return None, {"reason": f"Procedure {proc_code} not found in fee schedule"}
+
         allowable = round(base_rate * line.units, 2)
         citation = (
             contract.contract_clauses.get("Section 6.4", "Section 6.4 - Diagnostic Splitting")

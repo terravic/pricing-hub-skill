@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Dict, Optional, Any
+from src.models._serialization import dataclass_to_dict
 from src.models.claim_models import LineOfBusiness
 
 
@@ -15,7 +16,7 @@ class PricingMethodology(str, Enum):
     BUNDLED_PACKAGE = "BUNDLED_PACKAGE"
 
 
-@dataclass
+@dataclass(slots=True)
 class DRGRule:
     drg_code: str
     description: str
@@ -26,35 +27,35 @@ class DRGRule:
 
     def calculate_allowable(self, total_billed: float) -> Dict[str, Any]:
         base_payment = round(self.base_rate * self.relative_weight, 2)
-        outlier_payment = 0.0
-        is_outlier = False
-        if total_billed > self.outlier_threshold:
-            is_outlier = True
-            outlier_payment = round((total_billed - self.outlier_threshold) * self.outlier_marginal_rate, 2)
-        total_allowable = round(base_payment + outlier_payment, 2)
+        is_outlier = total_billed > self.outlier_threshold
+        outlier_payment = (
+            round((total_billed - self.outlier_threshold) * self.outlier_marginal_rate, 2)
+            if is_outlier
+            else 0.0
+        )
         return {
             "base_payment": base_payment,
             "outlier_payment": outlier_payment,
             "is_outlier": is_outlier,
-            "total_allowable": total_allowable,
+            "total_allowable": round(base_payment + outlier_payment, 2),
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class PercentOfChargesRule:
     category: str
     revenue_code_prefix: Optional[str]
     percent_allowable: float  # e.g., 0.65 for 65% of billed charges
 
 
-@dataclass
+@dataclass(slots=True)
 class MPPRRule:
     primary_percentage: float = 1.00   # 100% of fee schedule
     secondary_percentage: float = 0.50 # 50% of fee schedule
     tertiary_percentage: float = 0.50  # 50% of fee schedule
 
 
-@dataclass
+@dataclass(slots=True)
 class ContractRateCard:
     contract_id: str
     contract_name: str
@@ -69,6 +70,15 @@ class ContractRateCard:
     mppr_rule: MPPRRule = field(default_factory=MPPRRule)
     contract_clauses: Dict[str, str] = field(default_factory=dict)  # section_id -> text
 
+    @property
+    def has_pricing_rules(self) -> bool:
+        return bool(
+            self.fee_schedule
+            or self.drg_rules
+            or self.percent_of_charges_rules
+            or self.per_diem_rates
+        )
+
     def find_percent_of_charges_rule(self, revenue_code: Optional[str]) -> Optional[PercentOfChargesRule]:
         """Returns the first percent-of-charges rule matching the revenue code prefix."""
         if not revenue_code:
@@ -79,41 +89,7 @@ class ContractRateCard:
         return None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "contract_id": self.contract_id,
-            "contract_name": self.contract_name,
-            "line_of_business": self.line_of_business.value,
-            "provider_npi_list": self.provider_npi_list,
-            "effective_start": self.effective_start,
-            "effective_end": self.effective_end,
-            "fee_schedule": self.fee_schedule,
-            "drg_rules": {
-                k: {
-                    "drg_code": v.drg_code,
-                    "description": v.description,
-                    "base_rate": v.base_rate,
-                    "relative_weight": v.relative_weight,
-                    "outlier_threshold": v.outlier_threshold,
-                    "outlier_marginal_rate": v.outlier_marginal_rate,
-                }
-                for k, v in self.drg_rules.items()
-            },
-            "percent_of_charges_rules": [
-                {
-                    "category": r.category,
-                    "revenue_code_prefix": r.revenue_code_prefix,
-                    "percent_allowable": r.percent_allowable,
-                }
-                for r in self.percent_of_charges_rules
-            ],
-            "per_diem_rates": self.per_diem_rates,
-            "mppr_rule": {
-                "primary_percentage": self.mppr_rule.primary_percentage,
-                "secondary_percentage": self.mppr_rule.secondary_percentage,
-                "tertiary_percentage": self.mppr_rule.tertiary_percentage,
-            },
-            "contract_clauses": self.contract_clauses,
-        }
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ContractRateCard":

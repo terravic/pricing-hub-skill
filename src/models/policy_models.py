@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Dict, Optional, Any
+from src.models._serialization import dataclass_to_dict
 
 
 class PolicyType(str, Enum):
@@ -19,7 +20,7 @@ class RuleAction(str, Enum):
     SUSPEND_AUDIT = "SUSPEND_AUDIT"
 
 
-@dataclass
+@dataclass(slots=True)
 class PolicyRule:
     policy_id: str
     policy_title: str
@@ -36,21 +37,7 @@ class PolicyRule:
     denial_carc: Optional[str] = None  # e.g., "CO-16", "CO-97", "CO-29"
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "policy_id": self.policy_id,
-            "policy_title": self.policy_title,
-            "policy_type": self.policy_type.value,
-            "paragraph_id": self.paragraph_id,
-            "target_procedure_codes": self.target_procedure_codes,
-            "rule_action": self.rule_action.value,
-            "citation_text": self.citation_text,
-            "rule_description": self.rule_description,
-            "required_diagnosis_codes": self.required_diagnosis_codes,
-            "bundled_exclusive_codes": self.bundled_exclusive_codes,
-            "required_modifiers": self.required_modifiers,
-            "timely_filing_limit_days": self.timely_filing_limit_days,
-            "denial_carc": self.denial_carc,
-        }
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PolicyRule":

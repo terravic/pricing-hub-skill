@@ -1,8 +1,10 @@
 """Pricing Router & Claim Adjudication Engine."""
 
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
 import time
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from src.config import parse_iso_date
 from src.models.claim_models import Claim, ClaimLine, validate_claim_scope
 from src.models.contract_models import ContractRateCard, PricingMethodology
 from src.models.policy_models import PolicyRule
@@ -14,7 +16,20 @@ from src.models.pricing_models import (
 from src.pricing_engine.fee_schedule_calculator import FeeScheduleCalculator
 from src.pricing_engine.percent_charges_calculator import PercentChargesCalculator
 from src.pricing_engine.drg_facility_calculator import DRGFacilityCalculator
-from src.pricing_engine.mppr_modifier_evaluator import ClaimPolicyContext, MPPRModifierEvaluator
+from src.pricing_engine.mppr_modifier_evaluator import (
+    CARC_MISSING_INFO,
+    CARC_TIMELY_FILING,
+    ClaimPolicyContext,
+    MPPRModifierEvaluator,
+    PolicyIndex,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _ClaimAdjudicationContext:
+    policy_ctx: ClaimPolicyContext
+    mppr_map: Dict[int, Dict[str, Any]]
+    bundling_map: Dict[int, Dict[str, Any]]
 
 
 def _make_priced_line(
@@ -58,15 +73,50 @@ def _policy_denial(line: ClaimLine, failure: Dict[str, Any], label: str) -> Pric
     )
 
 
+def _deny_all_lines(
+    claim: Claim,
+    *,
+    carc_code: str,
+    description: Optional[str],
+    policy_citations: List[str],
+    contract_citations: List[str],
+    audit_entry: str,
+) -> List[PricedClaimLine]:
+    return [
+        _make_priced_line(
+            line,
+            allowable_amount=0.00,
+            pricing_methodology=PricingMethodology.FEE_SCHEDULE,
+            disposition=ClaimLineDisposition.DENIED,
+            denial_reason_code=carc_code,
+            denial_reason_description=description,
+            policy_citations=list(policy_citations),
+            contract_citations=list(contract_citations),
+            audit_trail=[audit_entry],
+        )
+        for line in claim.lines
+    ]
+
+
 def _build_priced_claim(
     claim: Claim,
     contract: ContractRateCard,
     priced_lines: List[PricedClaimLine],
     start_time: float,
 ) -> PricedClaim:
-    if not priced_lines or all(pl.disposition == ClaimLineDisposition.DENIED for pl in priced_lines):
+    all_denied = True
+    any_suspended = False
+    total_allowable = 0.0
+    for pl in priced_lines:
+        total_allowable += pl.allowable_amount
+        if pl.disposition != ClaimLineDisposition.DENIED:
+            all_denied = False
+        if pl.disposition == ClaimLineDisposition.SUSPENDED:
+            any_suspended = True
+
+    if not priced_lines or all_denied:
         overall_disp = ClaimLineDisposition.DENIED
-    elif any(pl.disposition == ClaimLineDisposition.SUSPENDED for pl in priced_lines):
+    elif any_suspended:
         overall_disp = ClaimLineDisposition.SUSPENDED
     else:
         overall_disp = ClaimLineDisposition.PAID
@@ -74,13 +124,20 @@ def _build_priced_claim(
     return PricedClaim(
         claim_id=claim.claim_id,
         total_billed=claim.total_billed_amount,
-        total_allowable=round(sum((pl.allowable_amount for pl in priced_lines), 0.0), 2),
+        total_allowable=round(total_allowable, 2),
         overall_disposition=overall_disp,
         contract_id=contract.contract_id,
         lines=priced_lines,
         adjudication_timestamp=datetime.now(timezone.utc).isoformat(),
         execution_time_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
     )
+
+
+def _parse_contract_window(contract: ContractRateCard) -> Optional[Tuple[date, date]]:
+    try:
+        return parse_iso_date(contract.effective_start), parse_iso_date(contract.effective_end)
+    except (ValueError, TypeError):
+        return None
 
 
 class PricingRouter:
@@ -92,19 +149,84 @@ class PricingRouter:
         self.drg_calc = DRGFacilityCalculator()
         self.mod_eval = MPPRModifierEvaluator()
 
+    def _price_drg_line(
+        self,
+        claim: Claim,
+        line: ClaimLine,
+        contract: ContractRateCard,
+        *,
+        drg_priced_for_encounter: bool,
+    ) -> PricedClaimLine:
+        if not drg_priced_for_encounter:
+            allowed, drg_details = self.drg_calc.calculate_claim_drg(claim, line, contract)
+            return _make_priced_line(
+                line,
+                allowable_amount=allowed,
+                pricing_methodology=PricingMethodology.DRG_CASE_RATE,
+                disposition=ClaimLineDisposition.PAID,
+                contract_citations=drg_details.get("contract_citations", []),
+                audit_trail=drg_details.get("audit_trail", []),
+            )
+
+        return _make_priced_line(
+            line,
+            allowable_amount=0.00,
+            pricing_methodology=PricingMethodology.DRG_CASE_RATE,
+            disposition=ClaimLineDisposition.PAID,
+            contract_citations=[self.drg_calc.section_citation(contract, line.drg_code)],
+            audit_trail=[
+                f"Included in inpatient DRG {line.drg_code} encounter case rate priced on primary line ($0.00 incremental)."
+            ],
+        )
+
+    def _price_revenue_code_line(
+        self,
+        line: ClaimLine,
+        contract: ContractRateCard,
+    ) -> Optional[PricedClaimLine]:
+        allowed, poc_details = self.poc_calc.calculate_line(line, contract)
+        if allowed is not None:
+            return _make_priced_line(
+                line,
+                allowable_amount=allowed,
+                pricing_methodology=PricingMethodology.PERCENT_OF_CHARGES,
+                disposition=ClaimLineDisposition.PAID,
+                contract_citations=poc_details.get("contract_citations", []),
+                audit_trail=[
+                    f"Revenue Code {line.revenue_code} matched category '{poc_details.get('category')}'. "
+                    f"Applied {poc_details.get('percent_applied') * 100}% allowable = ${allowed:,.2f}"
+                ],
+            )
+
+        daily_rate = contract.per_diem_rates.get(line.revenue_code)
+        if daily_rate is None:
+            return None
+
+        allowed = round(daily_rate * line.units, 2)
+        citation = contract.contract_clauses.get("Section 4.2", "Per Diem Facility Rate Schedule")
+        return _make_priced_line(
+            line,
+            allowable_amount=allowed,
+            pricing_methodology=PricingMethodology.PER_DIEM,
+            disposition=ClaimLineDisposition.PAID,
+            contract_citations=[citation],
+            audit_trail=[
+                f"Revenue Code {line.revenue_code} priced via Per Diem: "
+                f"${daily_rate:,.2f}/day x {line.units} units = ${allowed:,.2f}"
+            ],
+        )
+
     def _price_active_line(
         self,
         claim: Claim,
         line: ClaimLine,
         contract: ContractRateCard,
-        policy_ctx: ClaimPolicyContext,
-        mppr_map: Dict[int, Dict[str, Any]],
-        bundling_map: Dict[int, Dict[str, Any]],
+        adj_ctx: _ClaimAdjudicationContext,
+        *,
         drg_priced_for_encounter: bool,
     ) -> PricedClaimLine:
-        # Bundled incidental service edit (e.g. 99000)
-        if line.line_number in bundling_map:
-            bundling_hit = bundling_map[line.line_number]
+        bundling_hit = adj_ctx.bundling_map.get(line.line_number)
+        if bundling_hit is not None:
             return _make_priced_line(
                 line,
                 allowable_amount=0.00,
@@ -117,77 +239,26 @@ class PricingRouter:
                 audit_trail=[f"Bundled procedure {line.procedure_code} denied under {bundling_hit['carc_code']}: {bundling_hit['description']}"],
             )
 
-        # Same-day E&M Modifier -25 enforcement (PAYER-RP-109)
-        mod25_failure = self.mod_eval.evaluate_modifier_25(claim, line, _ctx=policy_ctx)
+        mod25_failure = self.mod_eval.evaluate_modifier_25(claim, line, _ctx=adj_ctx.policy_ctx)
         if mod25_failure:
             return _policy_denial(line, mod25_failure, "Modifier -25 policy failure")
 
-        # Medical necessity verification (CMS LCD/NCD)
-        med_nec_failure = self.mod_eval.evaluate_medical_necessity(claim, line, [], _ctx=policy_ctx)
+        med_nec_failure = self.mod_eval.evaluate_medical_necessity(claim, line, _ctx=adj_ctx.policy_ctx)
         if med_nec_failure:
             return _policy_denial(line, med_nec_failure, "Medical necessity failure")
 
         # Inpatient DRG case rate (priced once per encounter to prevent double-counting)
         if line.drg_code and line.drg_code in contract.drg_rules:
-            if not drg_priced_for_encounter:
-                allowed, drg_details = self.drg_calc.calculate_claim_drg(claim, line, contract)
-                return _make_priced_line(
-                    line,
-                    allowable_amount=allowed,
-                    pricing_methodology=PricingMethodology.DRG_CASE_RATE,
-                    disposition=ClaimLineDisposition.PAID,
-                    contract_citations=drg_details.get("contract_citations", []),
-                    audit_trail=drg_details.get("audit_trail", []),
-                )
-            citation = contract.contract_clauses.get(
-                "Section 4.2",
-                f"Section 4.2 - Inpatient Facility DRG Adjudication (DRG {line.drg_code})",
-            )
-            return _make_priced_line(
-                line,
-                allowable_amount=0.00,
-                pricing_methodology=PricingMethodology.DRG_CASE_RATE,
-                disposition=ClaimLineDisposition.PAID,
-                contract_citations=[citation],
-                audit_trail=[
-                    f"Included in inpatient DRG {line.drg_code} encounter case rate priced on primary line ($0.00 incremental)."
-                ],
+            return self._price_drg_line(
+                claim, line, contract, drg_priced_for_encounter=drg_priced_for_encounter
             )
 
-        # Percent-of-charges or per-diem facility rate
         if line.revenue_code:
-            allowed, poc_details = self.poc_calc.calculate_line(line, contract)
-            if allowed is not None:
-                return _make_priced_line(
-                    line,
-                    allowable_amount=allowed,
-                    pricing_methodology=PricingMethodology.PERCENT_OF_CHARGES,
-                    disposition=ClaimLineDisposition.PAID,
-                    contract_citations=poc_details.get("contract_citations", []),
-                    audit_trail=[
-                        f"Revenue Code {line.revenue_code} matched category '{poc_details.get('category')}'. "
-                        f"Applied {poc_details.get('percent_applied') * 100}% allowable = ${allowed:,.2f}"
-                    ],
-                )
+            rev_priced = self._price_revenue_code_line(line, contract)
+            if rev_priced is not None:
+                return rev_priced
 
-            if line.revenue_code in contract.per_diem_rates:
-                daily_rate = contract.per_diem_rates[line.revenue_code]
-                allowed = round(daily_rate * line.units, 2)
-                citation = contract.contract_clauses.get("Section 4.2", "Per Diem Facility Rate Schedule")
-                return _make_priced_line(
-                    line,
-                    allowable_amount=allowed,
-                    pricing_methodology=PricingMethodology.PER_DIEM,
-                    disposition=ClaimLineDisposition.PAID,
-                    contract_citations=[citation],
-                    audit_trail=[
-                        f"Revenue Code {line.revenue_code} priced via Per Diem: "
-                        f"${daily_rate:,.2f}/day x {line.units} units = ${allowed:,.2f}"
-                    ],
-                )
-
-        # Multiple procedure payment reduction (MPPR)
-        mppr_entry = mppr_map.get(line.line_number)
+        mppr_entry = adj_ctx.mppr_map.get(line.line_number)
         if mppr_entry and mppr_entry.get("is_mppr"):
             allowed = mppr_entry["allowable"]
             pct_label = int(round(mppr_entry["percentage"] * 100))
@@ -204,13 +275,12 @@ class PricingRouter:
                 ],
             )
 
-        # Standard fee schedule
         allowed, fs_details = self.fee_calc.calculate_line(line, contract)
         if allowed is not None:
             audit = [f"CPT/HCPCS {line.procedure_code}: Base rate ${fs_details['base_rate']:,.2f} x {line.units} units = ${allowed:,.2f}"]
             if fs_details.get("split_applied"):
                 audit.append(f"Diagnostic split applied: {fs_details['split_applied']}")
-            policy_cits = [policy_ctx.mod25_citation] if "25" in line.modifiers else []
+            policy_cits = [adj_ctx.policy_ctx.mod25_citation] if "25" in line.modifiers else []
             return _make_priced_line(
                 line,
                 allowable_amount=allowed,
@@ -226,7 +296,7 @@ class PricingRouter:
             allowable_amount=0.00,
             pricing_methodology=PricingMethodology.FEE_SCHEDULE,
             disposition=ClaimLineDisposition.DENIED,
-            denial_reason_code="CO-16",
+            denial_reason_code=CARC_MISSING_INFO,
             denial_reason_description=fs_details.get("reason", "Procedure not contracted."),
             audit_trail=["Procedure code not found on contract rate card."],
         )
@@ -236,74 +306,65 @@ class PricingRouter:
         claim: Claim,
         contract: ContractRateCard,
         policies: Optional[List[PolicyRule]] = None,
+        *,
+        _policy_index: Optional[PolicyIndex] = None,
     ) -> PricedClaim:
         """Adjudicates a claim against the contracted rate card and clinical policies."""
         start_time = time.perf_counter()
         if contract is None:
             raise ValueError("ContractRateCard is required to adjudicate a claim.")
-        policies = policies or []
 
-        # 0. Scope Enforcement Gate (defense-in-depth for direct router callers)
+        # Defense-in-depth scope gate for direct router callers
         is_in_scope, scope_reason = validate_claim_scope(claim)
         if not is_in_scope:
-            rejected_lines = [
-                _make_priced_line(
-                    line,
-                    allowable_amount=0.00,
-                    pricing_methodology=PricingMethodology.FEE_SCHEDULE,
-                    disposition=ClaimLineDisposition.DENIED,
-                    denial_reason_code="CO-16",
-                    denial_reason_description=scope_reason,
-                    policy_citations=["Pricing Hub Scope Operating Mandate, Section 1"],
-                    audit_trail=[scope_reason or "Claim rejected by Scope Enforcement Gate."],
-                )
-                for line in claim.lines
-            ]
+            rejected_lines = _deny_all_lines(
+                claim,
+                carc_code=CARC_MISSING_INFO,
+                description=scope_reason,
+                policy_citations=["Pricing Hub Scope Operating Mandate, Section 1"],
+                contract_citations=[],
+                audit_entry=scope_reason,
+            )
             return _build_priced_claim(claim, contract, rejected_lines, start_time)
 
-        # 1. Timely filing gate
-        is_timely, timely_msg, timely_cit = self.mod_eval.check_timely_filing(claim, contract, policies=policies)
+        pidx = _policy_index if _policy_index is not None else self.mod_eval.compile_policies(policies)
+        is_timely, timely_msg, timely_cit = self.mod_eval.check_timely_filing(
+            claim, contract, _policy_index=pidx
+        )
         if not is_timely:
             timely_contract_cit = contract.contract_clauses.get("Section 7.3", "Section 7.3 - Timely Filing Limit")
-            timely_policy_cits = [timely_cit] if timely_cit else []
-            denied_lines = [
-                _make_priced_line(
-                    line,
-                    allowable_amount=0.00,
-                    pricing_methodology=PricingMethodology.FEE_SCHEDULE,
-                    disposition=ClaimLineDisposition.DENIED,
-                    denial_reason_code="CO-29",
-                    denial_reason_description=timely_msg,
-                    policy_citations=list(timely_policy_cits),
-                    contract_citations=[timely_contract_cit],
-                    audit_trail=[f"Line denied for timely filing breach: {timely_msg}"],
-                )
-                for line in claim.lines
-            ]
+            denied_lines = _deny_all_lines(
+                claim,
+                carc_code=CARC_TIMELY_FILING,
+                description=timely_msg,
+                policy_citations=[timely_cit] if timely_cit else [],
+                contract_citations=[timely_contract_cit],
+                audit_entry=f"Line denied for timely filing breach: {timely_msg}",
+            )
             return _build_priced_claim(claim, contract, denied_lines, start_time)
 
-        # 2. Per-line effective window, high-dollar threshold, and active pricing
         is_high_dollar = self.mod_eval.check_high_dollar_threshold(claim)
+        eff_window = _parse_contract_window(contract)
         eff_contract_cit = f"Contract {contract.contract_id} Effective Window ({contract.effective_start} to {contract.effective_end})"
-        policy_ctx: Optional[ClaimPolicyContext] = None
-        mppr_map: Dict[int, Dict[str, Any]] = {}
-        bundling_map: Dict[int, Dict[str, Any]] = {}
+        adj_ctx: Optional[_ClaimAdjudicationContext] = None
         priced_lines: List[PricedClaimLine] = []
         drg_priced_for_encounter = False
 
         for line in claim.lines:
             # Effective-date check precedes high-dollar suspension so out-of-window >$100k lines still deny CO-16.
-            is_effective, eff_msg = self.mod_eval.check_contract_effective_dates(line, contract)
+            is_effective, eff_msg = self.mod_eval.check_contract_effective_dates(
+                line, contract, _eff_window=eff_window
+            )
             if not is_effective:
                 priced_lines.append(_make_priced_line(
                     line,
                     allowable_amount=0.00,
                     pricing_methodology=PricingMethodology.FEE_SCHEDULE,
                     disposition=ClaimLineDisposition.DENIED,
-                    denial_reason_code="CO-16",
+                    denial_reason_code=CARC_MISSING_INFO,
                     denial_reason_description=eff_msg,
                     contract_citations=[eff_contract_cit],
-                    audit_trail=[eff_msg or "Service date outside contract effective window."],
+                    audit_trail=[eff_msg],
                 ))
                 continue
 
@@ -320,13 +381,16 @@ class PricingRouter:
                 ))
                 continue
 
-            if policy_ctx is None:
-                policy_ctx = self.mod_eval.build_claim_context(claim, policies)
-                mppr_map = self.mod_eval.evaluate_surgical_mppr(claim, contract, _ctx=policy_ctx)
-                bundling_map = self.mod_eval.evaluate_bundling_edits(claim, policies=policies)
+            if adj_ctx is None:
+                policy_ctx = self.mod_eval.build_claim_context(claim, _policy_index=pidx)
+                adj_ctx = _ClaimAdjudicationContext(
+                    policy_ctx=policy_ctx,
+                    mppr_map=self.mod_eval.evaluate_surgical_mppr(claim, contract, _ctx=policy_ctx),
+                    bundling_map=self.mod_eval.evaluate_bundling_edits(claim, _policy_index=pidx),
+                )
 
             priced_line = self._price_active_line(
-                claim, line, contract, policy_ctx, mppr_map, bundling_map, drg_priced_for_encounter
+                claim, line, contract, adj_ctx, drg_priced_for_encounter=drg_priced_for_encounter
             )
             drg_priced_for_encounter = drg_priced_for_encounter or (
                 priced_line.pricing_methodology == PricingMethodology.DRG_CASE_RATE

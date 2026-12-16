@@ -1,10 +1,9 @@
 """Policy and Clinical Guideline Ingestion Parser."""
 
-import json
-import os
+from pathlib import Path
 import re
 from typing import Dict, List, Any, Tuple, Optional
-import yaml
+from src.ingestion._io import STRUCTURED_EXTENSIONS, load_structured_file, read_pdf_text
 from src.models.policy_models import PolicyRule, PolicyType, RuleAction
 
 _REQUIRED_POLICY_FIELDS = (
@@ -35,11 +34,32 @@ def _coerce_items(raw: Any) -> List[Any]:
     return []
 
 
-def _read_pdf_text(file_path: str) -> str:
-    import pypdf
+def _parse_single_policy_item(idx: int, item: Any) -> Tuple[Optional[PolicyRule], List[str]]:
+    if not isinstance(item, dict):
+        return None, [f"Item {idx} must be an object, got {type(item).__name__}"]
 
-    reader = pypdf.PdfReader(file_path)
-    return "\n".join(page.extract_text() or "" for page in reader.pages)
+    missing = [
+        f"Item {idx} missing '{k}'"
+        for k in _REQUIRED_POLICY_FIELDS
+        if k not in item or item[k] in (None, "")
+    ]
+    if missing:
+        return None, missing
+
+    try:
+        PolicyType(item["policy_type"])
+    except ValueError:
+        return None, [f"Item {idx} has invalid policy_type: '{item['policy_type']}'"]
+
+    try:
+        RuleAction(item["rule_action"])
+    except ValueError:
+        return None, [f"Item {idx} has invalid rule_action: '{item['rule_action']}'"]
+
+    try:
+        return PolicyRule.from_dict(item), []
+    except (KeyError, TypeError, ValueError) as exc:
+        return None, [f"Item {idx} failed schema conversion: {exc}"]
 
 
 class PolicyParser:
@@ -49,80 +69,60 @@ class PolicyParser:
         self.policies: Dict[str, PolicyRule] = {}
         self.code_to_policies: Dict[str, List[PolicyRule]] = {}
 
+    def _unregister_rule(self, old_rule: PolicyRule) -> None:
+        for code in dict.fromkeys(old_rule.target_procedure_codes):
+            entries = self.code_to_policies.get(code)
+            if entries is None:
+                continue
+            remaining = [r for r in entries if r.policy_id != old_rule.policy_id]
+            if remaining:
+                self.code_to_policies[code] = remaining
+            else:
+                del self.code_to_policies[code]
+
     def _register_rule(self, rule: PolicyRule) -> None:
         """Registers a PolicyRule while replacing any prior index entries for the same policy_id."""
         old_rule = self.policies.get(rule.policy_id)
         if old_rule is not None:
-            for code in dict.fromkeys(old_rule.target_procedure_codes):
-                entries = self.code_to_policies.get(code)
-                if entries is None:
-                    continue
-                remaining = [r for r in entries if r.policy_id != rule.policy_id]
-                if remaining:
-                    self.code_to_policies[code] = remaining
-                else:
-                    del self.code_to_policies[code]
+            self._unregister_rule(old_rule)
 
         self.policies[rule.policy_id] = rule
         for code in dict.fromkeys(rule.target_procedure_codes):
             self.code_to_policies.setdefault(code, []).append(rule)
 
     def _parse_policy_items(self, data: Any) -> Tuple[List[PolicyRule], List[str]]:
-        errors: List[str] = []
         if isinstance(data, dict):
             data = [data]
         elif not isinstance(data, list):
             return [], [f"Policy payload must be a JSON/YAML object or array, got {type(data).__name__}"]
 
         parsed_rules: List[PolicyRule] = []
+        errors: List[str] = []
         for idx, item in enumerate(data):
-            if not isinstance(item, dict):
-                errors.append(f"Item {idx} must be an object, got {type(item).__name__}")
-                continue
-
-            item_errors = [
-                f"Item {idx} missing '{k}'"
-                for k in _REQUIRED_POLICY_FIELDS
-                if k not in item or item[k] in (None, "")
-            ]
-            if item_errors:
+            rule, item_errors = _parse_single_policy_item(idx, item)
+            if rule is None:
                 errors.extend(item_errors)
                 continue
-
-            try:
-                PolicyType(item["policy_type"])
-            except ValueError:
-                errors.append(f"Item {idx} has invalid policy_type: '{item['policy_type']}'")
-                continue
-
-            try:
-                RuleAction(item["rule_action"])
-            except ValueError:
-                errors.append(f"Item {idx} has invalid rule_action: '{item['rule_action']}'")
-                continue
-
-            try:
-                rule = PolicyRule.from_dict(item)
-            except (KeyError, TypeError, ValueError) as exc:
-                errors.append(f"Item {idx} failed schema conversion: {exc}")
-                continue
-
             self._register_rule(rule)
             parsed_rules.append(rule)
 
         return parsed_rules, errors
 
-    def _find_companion_policy(self, file_path: str, full_text: str) -> Optional[Dict[str, Any]]:
-        parent_dir = os.path.dirname(os.path.abspath(file_path))
-        pdf_stem = os.path.splitext(os.path.basename(file_path))[0].upper()
-        for fname in sorted(os.listdir(parent_dir)):
-            lower = fname.lower()
-            if not lower.endswith((".json", ".yaml", ".yml")):
+    def _match_loaded_policy(self, pdf_stem: str, full_text: str) -> Optional[PolicyRule]:
+        for pid, rule in self.policies.items():
+            norm_pid = _normalize_policy_id(pid)
+            if pid in full_text or (norm_pid and norm_pid in pdf_stem):
+                return rule
+        return None
+
+    def _find_companion_policy(self, path: Path, full_text: str) -> Optional[Dict[str, Any]]:
+        parent_dir = path.resolve().parent
+        pdf_stem = path.stem.upper()
+        for entry in sorted(parent_dir.iterdir(), key=lambda p: p.name):
+            if entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
                 continue
-            fpath = os.path.join(parent_dir, fname)
             try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    raw = yaml.safe_load(f) if lower.endswith((".yaml", ".yml")) else json.load(f)
+                raw = load_structured_file(entry)
             except Exception:
                 continue
             for item in _coerce_items(raw):
@@ -134,7 +134,7 @@ class PolicyParser:
                     return item
         return None
 
-    def _extract_standalone_pdf_policy(self, file_path: str, full_text: str) -> Optional[Dict[str, Any]]:
+    def _extract_standalone_pdf_policy(self, path: Path, full_text: str) -> Optional[Dict[str, Any]]:
         pid_match = _STANDALONE_PID_RE.search(full_text)
         para_match = _STANDALONE_PARA_RE.search(full_text)
         if not pid_match or not para_match:
@@ -149,7 +149,7 @@ class PolicyParser:
             policy_type = PolicyType.COMMERCIAL_REIMBURSEMENT.value
 
         carc_match = _STANDALONE_CARC_RE.search(full_text)
-        basename = os.path.basename(file_path)
+        basename = path.name
         first_line = next((ln.strip() for ln in full_text.splitlines() if ln.strip()), policy_id)
         return {
             "policy_id": policy_id,
@@ -163,40 +163,45 @@ class PolicyParser:
             "denial_carc": carc_match.group(1) if carc_match else None,
         }
 
-    def _parse_standalone_pdf(self, file_path: str, full_text: str) -> Tuple[List[PolicyRule], List[str]]:
-        standalone = self._extract_standalone_pdf_policy(file_path, full_text)
+    def _parse_standalone_pdf(self, path: Path, full_text: str) -> Tuple[List[PolicyRule], List[str]]:
+        standalone = self._extract_standalone_pdf_policy(path, full_text)
         if standalone is None:
             return [], [
-                f"Standalone policy PDF '{os.path.basename(file_path)}' lacks structured policy ID/paragraph "
+                f"Standalone policy PDF '{path.name}' lacks structured policy ID/paragraph "
                 "and has no matching companion JSON policy."
             ]
         return self._parse_policy_items([standalone])
 
     def parse_pdf_policy(self, file_path: str) -> Tuple[List[PolicyRule], List[str]]:
         """Extracts policy text from a PDF and matches companion JSON rules or parses standalone metadata."""
+        path = Path(file_path)
         try:
-            full_text = _read_pdf_text(file_path)
+            full_text = read_pdf_text(path)
         except Exception as e:
             return [], [f"Failed to read policy PDF: {str(e)}"]
 
-        companion = self._find_companion_policy(file_path, full_text)
+        loaded_match = self._match_loaded_policy(path.stem.upper(), full_text)
+        if loaded_match is not None:
+            return [loaded_match], []
+
+        companion = self._find_companion_policy(path, full_text)
         if companion is not None:
             return self._parse_policy_items([companion])
 
-        return self._parse_standalone_pdf(file_path, full_text)
+        return self._parse_standalone_pdf(path, full_text)
 
     def parse_file(self, file_path: str) -> Tuple[List[PolicyRule], List[str]]:
         """Parses a policy document JSON, YAML, or PDF file."""
-        if not os.path.exists(file_path):
-            return [], [f"Policy file not found: {file_path}"]
-
-        lower = file_path.lower()
-        if lower.endswith(".pdf"):
+        path = Path(file_path)
+        if path.suffix.lower() == ".pdf":
+            if not path.exists():
+                return [], [f"Policy file not found: {file_path}"]
             return self.parse_pdf_policy(file_path)
 
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f) if lower.endswith((".yaml", ".yml")) else json.load(f)
+            data = load_structured_file(path)
+        except FileNotFoundError:
+            return [], [f"Policy file not found: {file_path}"]
         except Exception as e:
             return [], [f"Failed to parse policy file syntax: {str(e)}"]
 
@@ -204,21 +209,21 @@ class PolicyParser:
 
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all policy files in a directory."""
-        results = {"loaded_rules": 0, "failed_files": 0, "errors": {}}
-        if not os.path.exists(dir_path):
+        results: Dict[str, Any] = {"loaded_rules": 0, "failed_files": 0, "errors": {}}
+        directory = Path(dir_path)
+        if not directory.exists():
             results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
             return results
 
-        entries = sorted(os.listdir(dir_path))
-        structured = [f for f in entries if f.lower().endswith((".json", ".yaml", ".yml"))]
-        pdfs = [f for f in entries if f.lower().endswith(".pdf")]
+        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+        structured = [p for p in entries if p.suffix.lower() in STRUCTURED_EXTENSIONS]
+        pdfs = [p for p in entries if p.suffix.lower() == ".pdf"]
 
-        for filename in structured:
-            filepath = os.path.join(dir_path, filename)
-            rules, errs = self.parse_file(filepath)
+        for entry in structured:
+            rules, errs = self.parse_file(str(entry))
             if errs:
                 results["failed_files"] += 1
-                results["errors"][filename] = errs
+                results["errors"][entry.name] = errs
             else:
                 results["loaded_rules"] += len(rules)
 
@@ -226,23 +231,27 @@ class PolicyParser:
         # without re-reading sibling JSON/YAML files or overwriting richer structured rules.
         loaded_policy_ids = tuple(self.policies)
         loaded_norm_ids = [nid for pid in loaded_policy_ids if (nid := _normalize_policy_id(pid))]
-        for filename in pdfs:
-            stem = os.path.splitext(filename)[0].upper()
+        loaded_pid_re = (
+            re.compile("|".join(re.escape(pid) for pid in loaded_policy_ids))
+            if loaded_policy_ids
+            else None
+        )
+        for entry in pdfs:
+            stem = entry.stem.upper()
             if any(nid in stem for nid in loaded_norm_ids):
                 continue
-            filepath = os.path.join(dir_path, filename)
             try:
-                full_text = _read_pdf_text(filepath)
+                full_text = read_pdf_text(entry)
             except Exception as e:
                 results["failed_files"] += 1
-                results["errors"][filename] = [f"Failed to read policy PDF: {str(e)}"]
+                results["errors"][entry.name] = [f"Failed to read policy PDF: {str(e)}"]
                 continue
-            if any(pid in full_text for pid in loaded_policy_ids):
+            if loaded_pid_re is not None and loaded_pid_re.search(full_text):
                 continue
-            rules, errs = self._parse_standalone_pdf(filepath, full_text)
+            rules, errs = self._parse_standalone_pdf(entry, full_text)
             if errs:
                 results["failed_files"] += 1
-                results["errors"][filename] = errs
+                results["errors"][entry.name] = errs
             else:
                 results["loaded_rules"] += len(rules)
 

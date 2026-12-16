@@ -8,6 +8,13 @@ from src.models.contract_models import ContractRateCard, PricingMethodology
 class DRGFacilityCalculator:
     """Calculates inpatient facility allowable using CMS MS-DRG case rate methodologies and outliers."""
 
+    @staticmethod
+    def section_citation(contract: ContractRateCard, drg_code: str) -> str:
+        return contract.contract_clauses.get(
+            "Section 4.2",
+            f"Section 4.2 - Inpatient Facility DRG Adjudication (DRG {drg_code})",
+        )
+
     def calculate_claim_drg(
         self,
         claim: Claim,
@@ -16,16 +23,12 @@ class DRGFacilityCalculator:
     ) -> Tuple[Optional[float], Dict[str, Any]]:
         """Calculates allowable for an inpatient DRG claim line."""
         drg_code = line.drg_code or claim.metadata.get("drg_code")
-        if not drg_code or drg_code not in contract.drg_rules:
+        rule = contract.drg_rules.get(drg_code) if drg_code else None
+        if rule is None:
             return None, {"reason": f"DRG code '{drg_code}' not defined in contract rules."}
 
-        rule = contract.drg_rules[drg_code]
         drg_payment = rule.calculate_allowable(claim.total_billed_amount)
-
-        citation = contract.contract_clauses.get(
-            "Section 4.2",
-            f"Section 4.2 - Inpatient Facility DRG Adjudication (DRG {drg_code})"
-        )
+        citation = self.section_citation(contract, drg_code)
 
         audit = [
             f"Matched Inpatient DRG {drg_code}: {rule.description}",

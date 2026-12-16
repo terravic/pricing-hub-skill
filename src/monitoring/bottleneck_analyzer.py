@@ -51,13 +51,7 @@ class BottleneckAnalyzer:
                 "Map provider NPIs to active billing entity in Provider Master Index.",
             )
 
-        if (
-            contract
-            and not contract.fee_schedule
-            and not contract.drg_rules
-            and not contract.percent_of_charges_rules
-            and not contract.per_diem_rates
-        ):
+        if contract and not contract.has_pricing_rules:
             return (
                 BottleneckReason.MISSING_FEE_SCHEDULE,
                 f"Contract '{record.contract_id}' contains zero valid fee schedule entries, DRG rates, percent of charge rules, or per diem rates.",

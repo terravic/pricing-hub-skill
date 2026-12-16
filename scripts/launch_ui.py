@@ -4,15 +4,15 @@
 import errno
 import functools
 import http.server
-import os
+from pathlib import Path
 import sys
 import urllib.parse
 import webbrowser
 from typing import Tuple
 
 PORT = 8080
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SERVE_DIR = os.path.join(PROJECT_ROOT, "output")
+PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
+SERVE_DIR = str(Path(PROJECT_ROOT) / "output")
 ALLOWED_PATHS = {"/", "/dashboard.html"}
 
 sys.path.insert(0, PROJECT_ROOT)
@@ -63,8 +63,8 @@ def create_dashboard_server(
 
 
 def main():
-    dashboard_path = os.path.join(SERVE_DIR, "dashboard.html")
-    if not os.path.exists(dashboard_path):
+    dashboard_path = Path(SERVE_DIR) / "dashboard.html"
+    if not dashboard_path.exists():
         from src.ui.dashboard_generator import generate_dashboard
         generate_dashboard(task_type="general")
 
@@ -75,7 +75,7 @@ def main():
     print("=" * 65)
     print(f"[*] Dashboard URL : {url}")
     print(f"[*] Served File   : {dashboard_path}")
-    print("[*] Theme Support : Light / Dark Mode Toggle Enabled")
+    print("[*] Theme Support : Light / Dark / System Theme Selector Enabled")
     print("[*] Press Ctrl+C to stop local server.\n")
 
     if "--open" in sys.argv:

@@ -1,6 +1,8 @@
 """Tests for Dashboard Generator Security, Dashboard JS Parity, launch_ui.py, and CLI Scripts."""
 
 import hashlib
+from html.parser import HTMLParser
+import re
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,179 @@ import pytest
 
 from src.config import load_config
 from src.ui.dashboard_generator import generate_dashboard, DASHBOARD_PATH
+
+_NODE_DASHBOARD_ENV_JS = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+function createDashboardEnv(htmlPath, { saved = null, prefersDark = false, throwStorage = false, withMatchMedia = true } = {}) {
+  const html = fs.readFileSync(htmlPath, "utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+  assert.ok(scripts.length >= 2, "Expected anti-FOUC head script + main script");
+
+  const store = {};
+  if (saved !== null) store.pricing_hub_theme = saved;
+  const rootAttrs = {};
+  const elements = {};
+
+  const mkBtn = (id, mode) => {
+    const attrs = { "data-theme": mode, "aria-pressed": "false" };
+    const classes = new Set();
+    const listeners = {};
+    return {
+      id,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          const shouldAdd = force === undefined ? !classes.has(c) : Boolean(force);
+          if (shouldAdd) classes.add(c);
+          else classes.delete(c);
+        },
+        contains(c) { return classes.has(c); }
+      },
+      getAttribute(k) { return attrs[k] ?? ""; },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      click() { (listeners.click || []).forEach(fn => fn()); }
+    };
+  };
+
+  const themeBtns = [
+    mkBtn("themeBtnLight", "light"),
+    mkBtn("themeBtnDark", "dark"),
+    mkBtn("themeBtnSystem", "system"),
+  ];
+
+  const mk = (id) => ({
+    id, value: "", innerText: "", textContent: "", innerHTML: "",
+    style: {}, className: "",
+    classList: { add() {}, remove() {}, toggle() {} },
+    getAttribute() { return ""; },
+    setAttribute() {},
+    addEventListener() {},
+    scrollIntoView() {}
+  });
+
+  const mqlListeners = [];
+  const mql = {
+    matches: prefersDark,
+    addEventListener(ev, fn) { if (ev === "change") mqlListeners.push(fn); }
+  };
+
+  const win = { location: { search: "", hash: "" }, isSecureContext: false };
+  if (withMatchMedia) win.matchMedia = () => mql;
+
+  const ctx = {
+    document: {
+      documentElement: {
+        getAttribute(k) { return rootAttrs[k] || null; },
+        setAttribute(k, v) { rootAttrs[k] = String(v); }
+      },
+      getElementById(id) { return elements[id] || (elements[id] = mk(id)); },
+      querySelectorAll(sel) { return sel.includes("theme-selector-btn") ? themeBtns : []; }
+    },
+    window: win,
+    URLSearchParams,
+    localStorage: {
+      getItem(k) {
+        if (throwStorage) throw new Error("blocked");
+        return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null;
+      },
+      setItem(k, v) {
+        if (throwStorage) throw new Error("blocked");
+        store[k] = String(v);
+      }
+    },
+    navigator: {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    console
+  };
+
+  const simDefaults = {
+    simLob: "COMMERCIAL",
+    simCpt: "99214",
+    simModifier: "",
+    simBilled: "350",
+    simFiling: "TIMELY",
+  };
+  for (const [id, val] of Object.entries(simDefaults)) {
+    elements[id] = mk(id);
+    elements[id].value = val;
+  }
+
+  vm.createContext(ctx);
+  vm.runInContext(scripts[0], ctx);
+  const foucTheme = rootAttrs["data-theme"];
+  for (const code of scripts.slice(1)) vm.runInContext(code, ctx);
+
+  return {
+    ctx,
+    elements,
+    foucTheme,
+    rootAttrs,
+    store,
+    themeBtns,
+    emitSystemChange(dark) {
+      mql.matches = dark;
+      mqlListeners.forEach(fn => fn({ matches: dark }));
+    }
+  };
+}
+"""
+
+
+def _run_dashboard_node_probe(html_path: Path, probe_body: str, label: str) -> None:
+    if shutil.which("node") is None:
+        pytest.skip("node not installed")
+    proc = subprocess.run(
+        ["node", "-e", _NODE_DASHBOARD_ENV_JS + "\n" + probe_body, str(html_path)],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, f"{label} failed: {proc.stderr}"
+
+
+class _ThemeSelectorParser(HTMLParser):
+    """Extracts #themeSelector attributes and its child buttons without relying on attribute order."""
+
+    def __init__(self):
+        super().__init__()
+        self.selector_attrs = None
+        self.buttons = []
+        self._selector_depth = 0
+        self._active_btn = None
+
+    def handle_starttag(self, tag, attrs):
+        attr_map = dict(attrs)
+        if self._selector_depth == 0:
+            if tag == "div" and attr_map.get("id") == "themeSelector":
+                self.selector_attrs = attr_map
+                self._selector_depth = 1
+            return
+
+        if tag == "div":
+            self._selector_depth += 1
+        elif tag == "button" and self._active_btn is None:
+            self._active_btn = {"attrs": attr_map, "has_svg": False, "text_parts": []}
+        elif tag == "svg" and self._active_btn is not None:
+            self._active_btn["has_svg"] = True
+
+    def handle_endtag(self, tag):
+        if self._selector_depth == 0:
+            return
+        if tag == "button" and self._active_btn is not None:
+            self._active_btn["visible_text"] = "".join(self._active_btn["text_parts"]).strip()
+            self.buttons.append(self._active_btn)
+            self._active_btn = None
+        elif tag == "div":
+            self._selector_depth -= 1
+
+    def handle_data(self, data):
+        if self._active_btn is not None:
+            self._active_btn["text_parts"].append(data)
 
 
 def test_dashboard_generator_escapes_xss_backrefs_multiline_and_preserves_template(tmp_path: Path):
@@ -69,34 +244,8 @@ def test_dashboard_html_static_parity_and_node_xss_checks(repo_root: Path):
     assert "93000, 93000-26, 93000-TC" in html_text
     assert "93306, 93307, 93308" not in html_text
 
-    if shutil.which("node") is None:
-        pytest.skip("node not installed")
-
     js_probe = r"""
-const fs = require("fs");
-const vm = require("vm");
-const html = fs.readFileSync(process.argv[1], "utf8");
-const m = html.match(/<script>([\s\S]*?)<\/script>/);
-if (!m) throw new Error("No script block found");
-const elements = {};
-const mk = (id) => ({ id, value: "", innerText: "", textContent: "", innerHTML: "", style: {}, className: "", classList: { add(){}, remove(){} }, getAttribute(){ return ""; }, scrollIntoView(){} });
-const ctx = {
-  document: {
-    body: { getAttribute(){ return "light"; }, setAttribute(){} },
-    getElementById(id){ return elements[id] || (elements[id] = mk(id)); },
-    querySelectorAll(){ return []; }
-  },
-  window: { location: { search: "", hash: "" }, isSecureContext: false },
-  URLSearchParams, localStorage: { getItem(){ return null; }, setItem(){} },
-  navigator: {}, setTimeout: () => {}, console
-};
-elements.simLob = mk("simLob"); elements.simLob.value = "COMMERCIAL";
-elements.simCpt = mk("simCpt"); elements.simCpt.value = "99214";
-elements.simModifier = mk("simModifier"); elements.simModifier.value = "";
-elements.simBilled = mk("simBilled"); elements.simBilled.value = "350";
-elements.simFiling = mk("simFiling"); elements.simFiling.value = "TIMELY";
-vm.createContext(ctx);
-vm.runInContext(m[1], ctx);
+const { ctx, elements } = createDashboardEnv(process.argv[1], { withMatchMedia: false });
 
 // DOM XSS check
 elements.rawX12Input.value = "ST*837*0001*005010X222A1~BHT*0019*00*X*20260201*1200*CH~NM1*41*2*C*****XX*<svg onload=alert(1)>~NM1*IL*1*M*1****MI*MEM-COMM-001~CLM*<img src=x onerror=alert(1)>*250~SV1*HC:99214*250*UN*1***1~DTP*472*D8*20260115~";
@@ -131,12 +280,7 @@ if (!elements.simResult.innerHTML.includes("$28.00")) throw new Error("Tab 2 Med
 elements.simLob.value = "COMMERCIAL"; elements.simCpt.value = "99214"; elements.simModifier.value = "51"; ctx.runSimulation();
 if (!elements.simResult.innerHTML.includes("$165.00")) throw new Error("Tab 2 99214-51 mismatch");
 """
-    proc = subprocess.run(
-        ["node", "-e", js_probe, str(repo_root / "src" / "ui" / "dashboard.html")],
-        capture_output=True,
-        text=True,
-    )
-    assert proc.returncode == 0, f"Dashboard JS parity/XSS failed: {proc.stderr}"
+    _run_dashboard_node_probe(repo_root / "src" / "ui" / "dashboard.html", js_probe, "Dashboard JS parity/XSS")
 
 
 def test_launch_ui_restricts_static_serving_to_dashboard_only(tmp_path: Path):
@@ -236,3 +380,92 @@ def test_pricing_hub_config_yaml_loaded():
     assert cfg["sla_thresholds"]["outstanding_warning_seconds"] == 7200
     assert cfg["sla_thresholds"]["max_variance_tolerance"] == 0.0001
     assert cfg["sla_thresholds"]["batch_failure_alert_rate"] == 0.02
+
+
+def test_dashboard_theme_selector_icon_only_and_modes(repo_root: Path):
+    html_files = [
+        repo_root / "src" / "ui" / "dashboard.html",
+        repo_root / "output" / "dashboard.html",
+        repo_root / "dashboard.html",
+    ]
+
+    for html_file in html_files:
+        text = html_file.read_text(encoding="utf-8")
+        assert ':root[data-theme="dark"]' in text
+        assert re.search(r'(?<!:root)\[data-theme="dark"\]', text) is None
+
+        parser = _ThemeSelectorParser()
+        parser.feed(text)
+        assert parser.selector_attrs is not None, f"Missing #themeSelector in {html_file}"
+        assert parser.selector_attrs.get("role") == "group"
+        assert parser.selector_attrs.get("aria-label") == "Color theme"
+        assert len(parser.buttons) == 3
+
+        seen_modes = []
+        for btn in parser.buttons:
+            attrs = btn["attrs"]
+            assert "onclick" not in attrs
+            assert btn["has_svg"] is True
+            assert btn["visible_text"] == "", (
+                f"Theme button must have zero visible text, got {btn['visible_text']!r}"
+            )
+            mode = attrs.get("data-theme")
+            assert mode in ("light", "dark", "system")
+            seen_modes.append(mode)
+            assert attrs.get("aria-label")
+            assert attrs.get("title")
+            assert "aria-pressed" in attrs
+        assert seen_modes == ["light", "dark", "system"]
+
+    theme_probe = r"""
+const htmlPath = process.argv[1];
+
+// 1. Default 'system' tracks OS dark mode + anti-FOUC + live matchMedia change
+const env1 = createDashboardEnv(htmlPath, { saved: null, prefersDark: true });
+assert.strictEqual(env1.foucTheme, "dark");
+assert.strictEqual(env1.rootAttrs["data-theme"], "dark");
+assert.strictEqual(env1.themeBtns[2].getAttribute("aria-pressed"), "true");
+assert.strictEqual(env1.themeBtns[2].classList.contains("active"), true);
+assert.strictEqual(env1.themeBtns[0].getAttribute("aria-pressed"), "false");
+assert.strictEqual(env1.themeBtns[1].getAttribute("aria-pressed"), "false");
+
+env1.emitSystemChange(false);
+assert.strictEqual(env1.rootAttrs["data-theme"], "light");
+
+// 2. Clicking Dark persists 'dark' and ignores OS change
+env1.themeBtns[1].click();
+assert.strictEqual(env1.store.pricing_hub_theme, "dark");
+assert.strictEqual(env1.rootAttrs["data-theme"], "dark");
+assert.strictEqual(env1.themeBtns[1].getAttribute("aria-pressed"), "true");
+assert.strictEqual(env1.themeBtns[2].getAttribute("aria-pressed"), "false");
+env1.emitSystemChange(false);
+assert.strictEqual(env1.rootAttrs["data-theme"], "dark");
+
+// 3. Clicking Light persists 'light'
+env1.themeBtns[0].click();
+assert.strictEqual(env1.store.pricing_hub_theme, "light");
+assert.strictEqual(env1.rootAttrs["data-theme"], "light");
+assert.strictEqual(env1.themeBtns[0].getAttribute("aria-pressed"), "true");
+assert.strictEqual(env1.themeBtns[1].getAttribute("aria-pressed"), "false");
+
+// 4. Clicking System returns to live OS tracking
+env1.emitSystemChange(true);
+assert.strictEqual(env1.rootAttrs["data-theme"], "light");
+env1.themeBtns[2].click();
+assert.strictEqual(env1.store.pricing_hub_theme, "system");
+assert.strictEqual(env1.rootAttrs["data-theme"], "dark");
+
+// 5. Restoring explicit saved 'light' overrides dark OS even in anti-FOUC
+const env2 = createDashboardEnv(htmlPath, { saved: "light", prefersDark: true });
+assert.strictEqual(env2.foucTheme, "light");
+assert.strictEqual(env2.rootAttrs["data-theme"], "light");
+assert.strictEqual(env2.themeBtns[0].getAttribute("aria-pressed"), "true");
+
+// 6. Throwing localStorage fails safely without crashing
+const env3 = createDashboardEnv(htmlPath, { prefersDark: true, throwStorage: true });
+assert.strictEqual(env3.foucTheme, "dark");
+assert.strictEqual(env3.rootAttrs["data-theme"], "dark");
+env3.themeBtns[0].click();
+assert.strictEqual(env3.rootAttrs["data-theme"], "light");
+"""
+    _run_dashboard_node_probe(repo_root / "src" / "ui" / "dashboard.html", theme_probe, "Theme selector runtime checks")

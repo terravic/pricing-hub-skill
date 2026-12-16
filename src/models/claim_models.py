@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional, Dict, Any, Tuple
+from src.models._serialization import dataclass_to_dict
 
 
 class LineOfBusiness(str, Enum):
@@ -24,7 +25,7 @@ class ClaimScopeStatus(str, Enum):
     REJECTED = "REJECTED"
 
 
-@dataclass
+@dataclass(slots=True)
 class ClaimLine:
     line_number: int
     procedure_code: str  # CPT / HCPCS / CDT
@@ -38,23 +39,15 @@ class ClaimLine:
     drg_code: Optional[str] = None          # For Inpatient Facility
     is_carve_out: bool = False
 
+    def __post_init__(self) -> None:
+        if self.modifiers is None:
+            self.modifiers = []
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "line_number": self.line_number,
-            "procedure_code": self.procedure_code,
-            "billed_amount": self.billed_amount,
-            "units": self.units,
-            "revenue_code": self.revenue_code,
-            "modifiers": self.modifiers,
-            "service_date": self.service_date,
-            "place_of_service": self.place_of_service,
-            "rendering_npi": self.rendering_npi,
-            "drg_code": self.drg_code,
-            "is_carve_out": self.is_carve_out,
-        }
+        return dataclass_to_dict(self)
 
 
-@dataclass
+@dataclass(slots=True)
 class Claim:
     claim_id: str
     claim_type: ClaimType
@@ -73,23 +66,7 @@ class Claim:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
-            "claim_id": self.claim_id,
-            "claim_type": self.claim_type.value,
-            "line_of_business": self.line_of_business.value,
-            "member_id": self.member_id,
-            "billing_provider_npi": self.billing_provider_npi,
-            "rendering_provider_npi": self.rendering_provider_npi,
-            "principal_diagnosis": self.principal_diagnosis,
-            "secondary_diagnoses": self.secondary_diagnoses,
-            "facility_type_code": self.facility_type_code,
-            "admission_date": self.admission_date,
-            "discharge_date": self.discharge_date,
-            "filing_date": self.filing_date,
-            "total_billed_amount": self.total_billed_amount,
-            "lines": [line.to_dict() for line in self.lines],
-            "metadata": self.metadata,
-        }
+        return dataclass_to_dict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Claim":
@@ -116,7 +93,7 @@ class Claim:
 
 
 _EXCLUDED_CLAIM_TYPES = frozenset({ClaimType.DENTAL, ClaimType.VISION, ClaimType.PHARMACY})
-_VALID_LOBS = frozenset({LineOfBusiness.COMMERCIAL, LineOfBusiness.MEDICARE, LineOfBusiness.MEDICAID})
+_VALID_LOBS = frozenset(LineOfBusiness)
 
 
 def validate_claim_scope(claim: Claim) -> Tuple[bool, Optional[str]]:

@@ -1,20 +1,17 @@
 """Benefit Accumulator Cog Simulator."""
 
-import json
-import os
 from typing import Dict, Any, Optional
-from src.config import resolve_data_path
+from src.cogs._store import load_member_benefits
+
+_TIER_IN_NETWORK = "TIER_1"
+_TIER_OUT_OF_NETWORK = "OUT_OF_NETWORK"
 
 
 class BenefitAccumulatorCog:
     """Calculates member benefit cost-sharing, deductibles remaining, and network tier."""
 
     def __init__(self, benefits_file: Optional[str] = None):
-        path = benefits_file or resolve_data_path("benefits", "member_benefits_accumulators.json")
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Benefits file not found: {path}")
-        with open(path, "r", encoding="utf-8") as f:
-            self.members: Dict[str, Any] = json.load(f)
+        self.members: Dict[str, Any] = load_member_benefits(benefits_file)
 
     def evaluate_benefits(self, member_id: str, is_in_network: bool = True) -> Optional[Dict[str, Any]]:
         record = self.members.get(member_id)
@@ -22,7 +19,7 @@ class BenefitAccumulatorCog:
             return None
 
         deductible_rem = max(0.0, record.get("individual_deductible", 0.0) - record.get("deductible_met", 0.0))
-        tier = "TIER_1" if is_in_network else "OUT_OF_NETWORK"
+        tier = _TIER_IN_NETWORK if is_in_network else _TIER_OUT_OF_NETWORK
 
         return {
             "member_id": member_id,

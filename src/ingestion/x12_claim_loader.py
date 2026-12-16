@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, field
 import json
-import os
 from typing import Dict, Iterable, Iterator, List, Any, Tuple, Optional
 from src.models.claim_models import (
     Claim,
@@ -25,6 +24,20 @@ _CLAIM_TYPE_PATTERNS: Tuple[Tuple[Tuple[str, ...], ClaimType], ...] = (
     (("PHARMACY", "NCPDP"), ClaimType.PHARMACY),
     (("VISION",), ClaimType.VISION),
 )
+
+_NM1_BILLING_PROVIDER = "41"
+_NM1_RECEIVER_PAYER = "40"
+_NM1_SUBSCRIBER = "IL"
+_NM1_FLUSH_ROLES = frozenset({_NM1_BILLING_PROVIDER, _NM1_RECEIVER_PAYER, _NM1_SUBSCRIBER})
+_FLUSH_TAGS = frozenset({"ST", "SE", "HL", "CLM"})
+
+_HI_PRINCIPAL_QUALS = frozenset({"BK", "ABK"})
+_HI_SECONDARY_QUALS = frozenset({"BF", "ABF"})
+_HI_DRG_QUAL = "DR"
+
+_DTP_SERVICE_DATE = "472"
+_DTP_ADMISSION_DATE = "435"
+_DTP_DISCHARGE_DATE = "096"
 
 
 def _format_x12_date(raw: str) -> Optional[str]:
@@ -54,12 +67,34 @@ def _claim_type_from_version(version_text: str) -> Optional[ClaimType]:
     return None
 
 
+def _resolve_x12_json_claim_type(x12_data: Dict[str, Any]) -> ClaimType:
+    claim_type_raw = str(x12_data.get("claim_type", "")).strip().upper()
+    if not claim_type_raw:
+        fg_versions = " ".join(
+            str(fg.get("version", "")) for fg in x12_data.get("functional_groups", []) if isinstance(fg, dict)
+        )
+        inferred = _claim_type_from_version(fg_versions)
+        if inferred is None:
+            raise ValueError("Missing 'claim_type' and unable to infer from functional_groups version.")
+        return inferred
+
+    for tokens, ctype in _CLAIM_TYPE_PATTERNS:
+        if any(tok in claim_type_raw for tok in tokens):
+            return ctype
+    raise ValueError(f"Unsupported claim_type: '{claim_type_raw}'")
+
+
 def _part(parts: List[str], idx: int, default: str = "") -> str:
     return parts[idx] if len(parts) > idx else default
 
 
 def _float_part(parts: List[str], idx: int, default: float = 0.0) -> float:
-    return float(parts[idx]) if len(parts) > idx and parts[idx] else default
+    if len(parts) <= idx or not parts[idx]:
+        return default
+    try:
+        return float(parts[idx])
+    except ValueError:
+        return default
 
 
 def _iter_x12_file_segments(file_path: str, chunk_size: int = 65536) -> Iterator[str]:
@@ -70,11 +105,8 @@ def _iter_x12_file_segments(file_path: str, chunk_size: int = 65536) -> Iterator
         while (chunk := f.read(chunk_size)):
             pending.append(chunk)
             if seg_delim is None:
-                if "~" in chunk:
-                    seg_delim = "~"
-                elif "\n" in chunk:
-                    seg_delim = "\n"
-                else:
+                seg_delim = "~" if "~" in chunk else ("\n" if "\n" in chunk else None)
+                if seg_delim is None:
                     continue
             elif seg_delim not in chunk:
                 continue
@@ -82,15 +114,13 @@ def _iter_x12_file_segments(file_path: str, chunk_size: int = 65536) -> Iterator
             tail = parts.pop()
             pending = [tail] if tail else []
             for seg in parts:
-                stripped = seg.strip()
-                if stripped:
+                if (stripped := seg.strip()):
                     yield stripped
-        tail = "".join(pending).strip()
-        if tail:
+        if (tail := "".join(pending).strip()):
             yield tail
 
 
-@dataclass
+@dataclass(slots=True)
 class _RawClaimState:
     in_claim: bool = False
     claim_id: str = "CLM-X12-RAW"
@@ -136,11 +166,11 @@ class _RawClaimState:
                 continue
             qual, code = diag_elem.split(":", 1)
             qual = qual.upper()
-            if qual in ("BK", "ABK"):  # Principal diagnosis (ICD-9 / ICD-10)
+            if qual in _HI_PRINCIPAL_QUALS:
                 self.principal_diag = code
-            elif qual in ("BF", "ABF"):  # Secondary diagnosis
+            elif qual in _HI_SECONDARY_QUALS:
                 self.secondary_diags.append(code)
-            elif qual == "DR":  # Diagnosis Related Group (DRG)
+            elif qual == _HI_DRG_QUAL:
                 self.drg_code = code
 
     def apply_dtp(self, parts: List[str]) -> None:
@@ -150,15 +180,15 @@ class _RawClaimState:
         if not parsed_dt:
             return
         qual = parts[1]
-        if qual == "472":  # Service date (line-level if a service line is open, else claim-level)
+        if qual == _DTP_SERVICE_DATE:
             if self.lines:
                 self.lines[-1].service_date = parsed_dt
             else:
                 self.claim_service_date = parsed_dt
-        elif qual == "435":  # Admission date
+        elif qual == _DTP_ADMISSION_DATE:
             self.admission_date = parsed_dt
             self.claim_service_date = parsed_dt
-        elif qual == "096":  # Discharge date
+        elif qual == _DTP_DISCHARGE_DATE:
             self.discharge_date = parsed_dt
 
     def append_service_line(self, tag: str, parts: List[str]) -> None:
@@ -217,7 +247,7 @@ class X12ClaimLoader:
     def _validate_and_track_scope(self, claim: Claim) -> Tuple[Optional[Claim], Optional[str]]:
         is_valid, reason = validate_claim_scope(claim)
         if not is_valid:
-            self._record_scope_rejection(claim, reason or "Out of scope")
+            self._record_scope_rejection(claim, reason)
             return None, reason
         return claim, None
 
@@ -233,32 +263,33 @@ class X12ClaimLoader:
 
         return self._validate_and_track_scope(claim)
 
-    def load_claims_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
-        """Loads a claims JSON or raw X12 file containing one or more claims.
-        Returns: (valid_claims, rejected_claims, errors)
-        """
+    def iter_raw_x12_claims(self, file_path: str) -> Iterator[Tuple[Claim, Optional[str]]]:
+        """Streams (claim, rejection_reason) directly from a raw .x12/.edi file without buffering all claims."""
+        for claim in self._iter_raw_x12_claims(_iter_x12_file_segments(file_path)):
+            accepted, reason = self._validate_and_track_scope(claim)
+            yield (accepted if accepted is not None else claim), reason
+
+    def _load_raw_x12_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
         valid_claims: List[Claim] = []
         rejected: List[Dict[str, Any]] = []
-        errors: List[str] = []
-
-        if not os.path.exists(file_path):
+        try:
+            for claim, reason in self.iter_raw_x12_claims(file_path):
+                if reason is None:
+                    valid_claims.append(claim)
+                else:
+                    rejected.append({"claim_id": claim.claim_id, "reason": reason})
+            return valid_claims, rejected, []
+        except FileNotFoundError:
             return [], [], [f"Claim file not found: {file_path}"]
+        except Exception as e:
+            return [], [], [f"Failed to parse raw X12 file: {str(e)}"]
 
-        if file_path.lower().endswith((".x12", ".edi")):
-            try:
-                for claim in self._iter_raw_x12_claims(_iter_x12_file_segments(file_path)):
-                    accepted, reason = self._validate_and_track_scope(claim)
-                    if accepted is not None:
-                        valid_claims.append(accepted)
-                    else:
-                        rejected.append({"claim_id": claim.claim_id, "reason": reason})
-                return valid_claims, rejected, errors
-            except Exception as e:
-                return [], [], [f"Failed to parse raw X12 file: {str(e)}"]
-
+    def _load_json_claims_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
         try:
             with open(file_path, "r", encoding="utf-8") as f:
                 content = json.load(f)
+        except FileNotFoundError:
+            return [], [], [f"Claim file not found: {file_path}"]
         except Exception as e:
             return [], [], [f"Failed to read claim JSON: {str(e)}"]
 
@@ -267,6 +298,9 @@ class X12ClaimLoader:
         elif not isinstance(content, list):
             return [], [], [f"Claims JSON must be an object or array, got {type(content).__name__}"]
 
+        valid_claims: List[Claim] = []
+        rejected: List[Dict[str, Any]] = []
+        errors: List[str] = []
         for idx, item in enumerate(content):
             if not isinstance(item, dict):
                 errors.append(f"Item {idx} must be a JSON object, got {type(item).__name__}")
@@ -276,14 +310,19 @@ class X12ClaimLoader:
                 if claim:
                     valid_claims.append(claim)
                 else:
-                    rejected.append({
-                        "claim_id": item.get("claim_id", "UNKNOWN"),
-                        "reason": err,
-                    })
+                    rejected.append({"claim_id": item.get("claim_id", "UNKNOWN"), "reason": err})
             except Exception as e:
                 errors.append(f"Failed to parse claim {item.get('claim_id', f'index-{idx}')}: {str(e)}")
 
         return valid_claims, rejected, errors
+
+    def load_claims_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
+        """Loads a claims JSON or raw X12 file containing one or more claims.
+        Returns: (valid_claims, rejected_claims, errors)
+        """
+        if file_path.lower().endswith((".x12", ".edi")):
+            return self._load_raw_x12_file(file_path)
+        return self._load_json_claims_file(file_path)
 
     def _parse_x12_json_loops(self, x12_data: Dict[str, Any]) -> Claim:
         """Transforms x12-to-json-parser hierarchical loop segments into normalized Claim."""
@@ -293,26 +332,8 @@ class X12ClaimLoader:
 
         claim_id = l2300.get("claim_id") or l2300.get("clm_01", "CLM-X12-001")
         total_billed = float(l2300.get("total_charge_amount") or l2300.get("clm_02", 0.0))
+        claim_type = _resolve_x12_json_claim_type(x12_data)
 
-        # Fail closed on unrecognized claim_type
-        claim_type_raw = str(x12_data.get("claim_type", "")).strip().upper()
-        claim_type: Optional[ClaimType] = None
-        if not claim_type_raw:
-            fg_versions = " ".join(
-                str(fg.get("version", "")) for fg in x12_data.get("functional_groups", []) if isinstance(fg, dict)
-            )
-            claim_type = _claim_type_from_version(fg_versions)
-            if claim_type is None:
-                raise ValueError("Missing 'claim_type' and unable to infer from functional_groups version.")
-        else:
-            for tokens, ctype in _CLAIM_TYPE_PATTERNS:
-                if any(tok in claim_type_raw for tok in tokens):
-                    claim_type = ctype
-                    break
-            if claim_type is None:
-                raise ValueError(f"Unsupported claim_type: '{claim_type_raw}'")
-
-        # Fail closed on unrecognized line_of_business
         if "line_of_business" not in x12_data or not x12_data["line_of_business"]:
             raise ValueError("Missing mandatory 'line_of_business' field in X12 loop payload.")
         lob_raw = str(x12_data["line_of_business"]).strip().upper()
@@ -354,7 +375,6 @@ class X12ClaimLoader:
         )
 
     def _iter_raw_x12_claims(self, segments: Iterable[str]) -> Iterator[Claim]:
-        # Transaction/envelope-level context
         claim_type = ClaimType.PROFESSIONAL
         lob = LineOfBusiness.COMMERCIAL
         member_id = "MEM-UNKNOWN"
@@ -374,48 +394,34 @@ class X12ClaimLoader:
         for seg in segments:
             parts = seg.split("*")
             tag = parts[0].upper()
+            role = _part(parts, 1) if tag == "NM1" else ""
+
+            if tag in _FLUSH_TAGS or (tag == "NM1" and role in _NM1_FLUSH_ROLES):
+                if (flushed := flush_claim()) is not None:
+                    yield flushed
 
             if tag == "ST":
-                if (flushed := flush_claim()) is not None:
-                    yield flushed
-                inferred_type = _claim_type_from_version(_part(parts, 3))
-                if inferred_type is not None:
+                if (inferred_type := _claim_type_from_version(_part(parts, 3))) is not None:
                     claim_type = inferred_type
-            elif tag in ("SE", "HL"):
-                if (flushed := flush_claim()) is not None:
-                    yield flushed
             elif tag == "BHT":
-                if (raw_filing := _part(parts, 4)):
-                    parsed_filing = _format_x12_date(raw_filing)
-                    if parsed_filing:
-                        filing_date = parsed_filing
+                if (raw_filing := _part(parts, 4)) and (parsed_filing := _format_x12_date(raw_filing)):
+                    filing_date = parsed_filing
             elif tag == "NM1":
-                role = _part(parts, 1)
-                if role in ("41", "40", "IL") and (flushed := flush_claim()) is not None:
-                    yield flushed
-                if role == "41" and (npi := _part(parts, 9)):  # Billing provider
+                if role == _NM1_BILLING_PROVIDER and (npi := _part(parts, 9)):
                     billing_npi = npi
                     rendering_npi = npi
-                elif role == "40":  # Receiver / Payer
-                    inferred = _infer_lob_from_text(_part(parts, 3))
-                    if inferred is not None:
+                elif role == _NM1_RECEIVER_PAYER:
+                    if (inferred := _infer_lob_from_text(_part(parts, 3))) is not None:
                         lob = inferred
-                elif role == "IL" and (sub_id := _part(parts, 9)):  # Subscriber / Member
+                elif role == _NM1_SUBSCRIBER and (sub_id := _part(parts, 9)):
                     member_id = sub_id
-                    inferred = _infer_lob_from_text(member_id)
-                    if inferred is not None:
+                    if (inferred := _infer_lob_from_text(member_id)) is not None:
                         lob = inferred
             elif tag == "CLM":
-                if (flushed := flush_claim()) is not None:
-                    yield flushed
                 state.in_claim = True
                 if (cid := _part(parts, 1)):
                     state.claim_id = cid
-                if len(parts) > 2:
-                    try:
-                        state.total_billed = float(parts[2])
-                    except ValueError:
-                        state.total_billed = 0.0
+                state.total_billed = _float_part(parts, 2)
             elif tag == "HI":
                 state.apply_hi(parts[1:])
             elif tag == "DTP":
