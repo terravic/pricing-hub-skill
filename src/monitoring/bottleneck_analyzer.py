@@ -67,7 +67,15 @@ class BottleneckAnalyzer:
                 "Review discrepancy report, verify modifier rules (-25, -51), and update rate card parameters.",
             )
 
-        if record.status == LoadStatus.OUTSTANDING and record.elapsed_seconds > self.outstanding_warning_seconds:
+        is_incomplete = (
+            record.total_claims <= 0
+            or (record.loaded_claims + record.failed_claims) < record.total_claims
+        )
+        if (
+            record.status != LoadStatus.LOADED
+            and is_incomplete
+            and record.elapsed_seconds > self.outstanding_warning_seconds
+        ):
             limit_mins = self.outstanding_warning_seconds // 60
             return (
                 BottleneckReason.DEPENDENCY_TIMEOUT,

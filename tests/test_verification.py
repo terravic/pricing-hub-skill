@@ -117,6 +117,39 @@ def test_discrepancy_detector_respects_falsy_zero_allowable():
     assert detector.compare_claim(priced, ground_truth) == []
 
 
+def test_discrepancy_detector_fails_closed_on_non_finite_allowables():
+    detector = DiscrepancyDetector()
+    priced_nan = PricedClaim(
+        claim_id="CLM-NAN-01",
+        total_billed=250.0,
+        total_allowable=float("nan"),
+        overall_disposition=ClaimLineDisposition.PAID,
+        contract_id="CTR-COMM-2026",
+        lines=[],
+    )
+    discs = detector.compare_claim(
+        priced_nan,
+        {"claim_id": "CLM-NAN-01", "expected_total_allowable": 165.0, "expected_disposition": "PAID"},
+    )
+    assert len(discs) == 1
+    assert discs[0].discrepancy_type == DiscrepancyType.ALLOWABLE_MISMATCH
+
+    priced_inf = PricedClaim(
+        claim_id="CLM-INF-01",
+        total_billed=250.0,
+        total_allowable=float("inf"),
+        overall_disposition=ClaimLineDisposition.PAID,
+        contract_id="CTR-COMM-2026",
+        lines=[],
+    )
+    discs_inf = detector.compare_claim(
+        priced_inf,
+        {"claim_id": "CLM-INF-01", "expected_total_allowable": float("inf"), "expected_disposition": "PAID"},
+    )
+    assert len(discs_inf) == 1
+    assert discs_inf[0].discrepancy_type == DiscrepancyType.ALLOWABLE_MISMATCH
+
+
 def test_validation_runner_fails_closed_on_uncontracted_npi_and_tracks_unverified(repo_root: Path, tmp_path: Path):
     runner = ValidationRunner(
         contracts_dir=str(repo_root / "data" / "contracts"),

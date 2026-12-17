@@ -100,6 +100,37 @@ def test_contract_parser_fails_closed_on_negative_rates_bad_dates_and_overlaps(t
     assert any("overlap" in e.lower() for e in e2)
     assert parser.get_contract_by_id("CTR-OVERLAP-2") is None
 
+    # 5. Non-finite YAML/JSON rates (NaN / Inf) must fail closed
+    nan_yaml = tmp_path / "nan_rates.yaml"
+    nan_yaml.write_text(
+        "contract_id: CTR-NAN\n"
+        "contract_name: Non-Finite Rates\n"
+        "line_of_business: COMMERCIAL\n"
+        "provider_npi_list: ['5555555555']\n"
+        "effective_start: '2026-01-01'\n"
+        "effective_end: '2026-12-31'\n"
+        "fee_schedule:\n"
+        "  '99214': .nan\n"
+        "  '99215': .inf\n"
+        "drg_rules:\n"
+        "  '470':\n"
+        "    drg_code: '470'\n"
+        "    description: Bad DRG\n"
+        "    base_rate: .nan\n"
+        "    relative_weight: 1.5\n"
+        "percent_of_charges_rules:\n"
+        "  - category: Bad POC\n"
+        "    revenue_code_prefix: '0270'\n"
+        "    percent_allowable: .nan\n"
+        "mppr_rule:\n"
+        "  secondary_percentage: .nan\n",
+        encoding="utf-8",
+    )
+    c_nan, e_nan = parser.parse_file(str(nan_yaml))
+    assert c_nan is None
+    assert len(e_nan) >= 5
+    assert parser.get_contract_by_id("CTR-NAN") is None
+
 
 def test_contract_mppr_rule_preserved_on_parse_and_roundtrip(tmp_path: Path):
     parser = ContractParser()

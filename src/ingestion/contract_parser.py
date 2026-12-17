@@ -1,6 +1,7 @@
 """Contract and Rate Card Ingestion Parser."""
 
 from datetime import date
+import math
 from pathlib import Path
 import re
 from typing import Dict, List, Any, Tuple, Optional
@@ -24,7 +25,7 @@ _FEE_LINE_RE = re.compile(r"\b(\d{5}(?:-(?:26|TC))?)\b[^\n$]*\$([\d,]+\.\d{2})")
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _try_parse_iso_date(value: Any) -> Optional[date]:

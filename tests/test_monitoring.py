@@ -88,3 +88,32 @@ def test_completion_percentage_bounds_and_per_diem_contract_check():
         contract=per_diem_only,
     )
     assert reason == BottleneckReason.NONE
+
+
+def test_dependency_timeout_no_oscillation_and_allows_completion():
+    tracker = PricingLoadTracker(target_sla_seconds=14400)
+    tracker.register_load("CTR-COMM-2026", "COMMERCIAL", 1000, "LOAD-TIMEOUT")
+
+    # 1. Exceeding outstanding warning threshold transitions to STALLED once
+    rec = tracker.update_progress("LOAD-TIMEOUT", loaded_increment=100, elapsed_seconds=7500)
+    assert rec.status == LoadStatus.STALLED
+    assert rec.bottleneck_reason == BottleneckReason.DEPENDENCY_TIMEOUT
+
+    # 2. Subsequent heartbeats while still incomplete must stay STALLED without oscillating or spamming alerts
+    for secs in (8000, 8500, 9000):
+        rec = tracker.update_progress("LOAD-TIMEOUT", loaded_increment=0, elapsed_seconds=secs)
+        assert rec.status == LoadStatus.STALLED
+        assert rec.bottleneck_reason == BottleneckReason.DEPENDENCY_TIMEOUT
+    stall_alerts = [a for a in tracker.dispatcher.alerts if a.alert_type == "STALLED_LOAD_DETECTED"]
+    assert len(stall_alerts) == 1
+
+    # 3. Completing all claims after >2h transitions cleanly to LOADED (not STALLED)
+    rec = tracker.update_progress("LOAD-TIMEOUT", loaded_increment=900, elapsed_seconds=9500)
+    assert rec.status == LoadStatus.LOADED
+    assert rec.bottleneck_reason == BottleneckReason.NONE
+
+    # 4. Single-step completion exceeding 2h also transitions directly to LOADED
+    tracker.register_load("CTR-COMM-2026", "COMMERCIAL", 500, "LOAD-DONE-SLOW")
+    rec_done = tracker.update_progress("LOAD-DONE-SLOW", loaded_increment=500, elapsed_seconds=8000)
+    assert rec_done.status == LoadStatus.LOADED
+    assert rec_done.bottleneck_reason == BottleneckReason.NONE

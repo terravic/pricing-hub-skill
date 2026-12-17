@@ -1,5 +1,6 @@
 """Automated Discrepancy Detection Engine."""
 
+import math
 from typing import Dict, List, Any, Optional
 from src.config import get_sla_threshold
 from src.models.pricing_models import (
@@ -70,6 +71,8 @@ class DiscrepancyDetector:
         return float(0.0 if raw_expected is None else raw_expected)
 
     def _exceeds_tolerance(self, diff: float, expected: float) -> bool:
+        if not math.isfinite(diff) or not math.isfinite(expected):
+            return True
         if diff > self.allowable_tolerance:
             return True
         # Ignore 1-cent rounding noise on relative variance when allowable_tolerance is widened above $0.01.
