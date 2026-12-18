@@ -89,8 +89,8 @@ def main():
     print("INGESTION STATUS: SUCCESSFUL. Ready for Claim Adjudication.")
     print("=================================================================")
 
-    generate_dashboard(results=contract_results, task_type="ingestion", output_path=args.dashboard_output)
-    print_dashboard_banner(task_name="Contract and Policy Ingestion")
+    out_path = generate_dashboard(results=contract_results, task_type="ingestion", output_path=args.dashboard_output)
+    print_dashboard_banner(task_name="Contract and Policy Ingestion", output_path=out_path)
 
 
 if __name__ == "__main__":

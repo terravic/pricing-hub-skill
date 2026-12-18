@@ -1,5 +1,6 @@
 """Pricing Engine Cog & Handshake Simulator."""
 
+import math
 from typing import Dict, Any, Optional, Tuple
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
@@ -25,7 +26,8 @@ def _build_single_line_claim(
     lob = LineOfBusiness(member_context["line_of_business"])
     drg_code = line_data.get("drg_code") or None
     revenue_code = line_data.get("revenue_code") or (_DEFAULT_INPATIENT_REV_CODE if drg_code else None)
-    billed = float(line_data.get("billed_amount", 0.0))
+    raw_billed = line_data.get("billed_amount")
+    billed = 0.0 if raw_billed is None else raw_billed
     service_type = str(line_data.get("service_type", "")).upper()
     claim_type = (
         ClaimType.FACILITY
@@ -36,11 +38,12 @@ def _build_single_line_claim(
         _DEFAULT_DRG_DIAGNOSIS if drg_code else _DEFAULT_PROF_DIAGNOSIS
     )
 
+    raw_units = line_data.get("units")
     line = ClaimLine(
         line_number=1,
         procedure_code=line_data.get("procedure_code") or _DEFAULT_PROC_CODE,
         billed_amount=billed,
-        units=float(line_data.get("units", 1.0)),
+        units=1.0 if raw_units is None else raw_units,
         drg_code=drg_code,
         revenue_code=revenue_code,
         modifiers=list(line_data.get("modifiers") or []),
@@ -55,9 +58,23 @@ def _build_single_line_claim(
         rendering_provider_npi=contract_context["provider_npi"],
         principal_diagnosis=principal_diag,
         lines=[line],
-        total_billed_amount=billed,
+        total_billed_amount=line.billed_amount,
         filing_date=line_data.get("filing_date") or _DEFAULT_FILING_DATE,
     )
+
+
+def _finite_non_negative(value: Any, field_name: str) -> float:
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        raise ValueError(f"Benefit field '{field_name}' must be numeric, got bool {value!r}.")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Benefit field '{field_name}' must be numeric, got {value!r}.") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"Benefit field '{field_name}' must be finite, got {value!r}.")
+    return max(0.0, num)
 
 
 def _calculate_cost_share(
@@ -70,14 +87,14 @@ def _calculate_cost_share(
     if benefit_context is None:
         return 0.0, round(priced.total_allowable, 2)
 
-    ded_rem = max(0.0, float(benefit_context.get("deductible_remaining", 0.0)))
-    coins_pct = max(0.0, float(benefit_context.get("coinsurance_percentage", 0.0)))
+    ded_rem = _finite_non_negative(benefit_context.get("deductible_remaining"), "deductible_remaining")
+    coins_pct = min(1.0, _finite_non_negative(benefit_context.get("coinsurance_percentage"), "coinsurance_percentage"))
     ded_applied = min(priced.total_allowable, ded_rem)
     coins_applied = max(0.0, priced.total_allowable - ded_applied) * coins_pct
-    member_resp = round(ded_applied + coins_applied, 2)
+    member_resp = round(min(priced.total_allowable, ded_applied + coins_applied), 2)
     oop_rem = benefit_context.get("oop_remaining")
     if oop_rem is not None:
-        member_resp = round(min(member_resp, max(0.0, float(oop_rem))), 2)
+        member_resp = round(min(member_resp, _finite_non_negative(oop_rem, "oop_remaining")), 2)
     plan_paid = round(max(0.0, priced.total_allowable - member_resp), 2)
     return member_resp, plan_paid
 

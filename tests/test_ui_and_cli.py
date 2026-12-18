@@ -2,6 +2,7 @@
 
 import hashlib
 from html.parser import HTMLParser
+import os
 import re
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import urllib.request
 from pathlib import Path
 import pytest
 
-from src.config import load_config
+from src.config import get_sla_threshold, load_config
 from src.ui.dashboard_generator import generate_dashboard, DASHBOARD_PATH
 
 _NODE_DASHBOARD_ENV_JS = r"""
@@ -145,6 +146,7 @@ def _run_dashboard_node_probe(html_path: Path, probe_body: str, label: str) -> N
         ["node", "-e", _NODE_DASHBOARD_ENV_JS + "\n" + probe_body, str(html_path)],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc.returncode == 0, f"{label} failed: {proc.stderr}"
 
@@ -227,7 +229,11 @@ def test_dashboard_generator_escapes_xss_backrefs_multiline_and_preserves_templa
     verif_html = verif_out.read_text(encoding="utf-8")
     assert '<div id="tab-verification" class="tab-panel active"' in verif_html
 
-    # 5. Source template src/ui/dashboard.html must NEVER be mutated
+    # 5. Explicit empty output_path fails closed instead of overwriting default output/dashboard.html
+    with pytest.raises(ValueError):
+        generate_dashboard(output_path="")
+
+    # 6. Source template src/ui/dashboard.html must NEVER be mutated
     template_after = hashlib.sha256(Path(DASHBOARD_PATH).read_bytes()).hexdigest()
     assert template_after == template_before
 
@@ -243,6 +249,10 @@ def test_dashboard_html_static_parity_and_node_xss_checks(repo_root: Path):
     # Policy table CPTs match data/policies/cms_lcd_ncd_policies.json
     assert "93000, 93000-26, 93000-TC" in html_text
     assert "93306, 93307, 93308" not in html_text
+    # Accessibility attributes on Tab 2 labels, Tab 3 filter, and Tab 5 cog nodes
+    assert '<label for="simLob">' in html_text
+    assert 'id="filterLob" aria-label=' in html_text
+    assert 'id="node-member" role="button" tabindex="0"' in html_text
 
     js_probe = r"""
 const { ctx, elements } = createDashboardEnv(process.argv[1], { withMatchMedia: false });
@@ -265,6 +275,21 @@ if (!elements.claimEvalPanel.innerHTML.includes("$14,040.00")) throw new Error("
 elements.rawX12Input.value = "ST*837*0001*005010X223A2~BHT*0019*00*M*20260201*1200*CH~NM1*40*2*PRICING HUB MEDICAID*****46*P~NM1*IL*1*M*1****MI*MEDICAID-071~CLM*CLM-HD*125000~HI*BK:I2109*DR:871~SV2*0200*HC:0001*125000*UN*10~DTP*472*D8*20260115~";
 ctx.adjudicateCurrentClaim(false);
 if (!elements.claimEvalPanel.innerHTML.includes("SUSPENDED") || !elements.claimEvalPanel.innerHTML.includes("$0.00")) throw new Error("Medicaid HD mismatch");
+
+// Out-of-window >$100k facility claim must DENY CO-16 (matching PricingRouter), NOT SUSPEND
+elements.rawX12Input.value = "ST*837*0001*005010X223A2~BHT*0019*00*OOW*20240201*1200*CH~NM1*40*2*PRICING HUB COMMERCIAL*****46*P~NM1*IL*1*M*1****MI*MEM-COMM-001~CLM*CLM-OOW-HD*125000~HI*BK:I2109*DR:871~SV2*0200*HC:0001*125000*UN*10~DTP*472*D8*20240115~";
+ctx.adjudicateCurrentClaim(false);
+if (!elements.claimEvalPanel.innerHTML.includes("DENIED (CO-16)") || elements.claimEvalPanel.innerHTML.includes("SUSPENDED")) throw new Error("Out-of-window >$100k parity mismatch");
+
+// UTF-8 BOM-prefixed raw 837D dental claim still triggers scope exclusion
+elements.rawX12Input.value = "\uFEFFST*837*0003*005010X224A2~BHT*0019*00*D*20260115*1200*CH~CLM*CLM-BOM-DENT*85~SV3*AD:D0120*85**1~";
+ctx.adjudicateCurrentClaim(false);
+if (!elements.claimEvalPanel.innerHTML.includes("REJECT_UNSUPPORTED_LOB_EXCLUSION")) throw new Error("BOM 837D scope rejection failed");
+
+// remediateLoad is idempotent on repeated invocations
+ctx.remediateLoad("LOAD-MCD-COMM-03");
+ctx.remediateLoad("LOAD-MCD-COMM-03");
+if (elements.countLoaded.innerText !== 2 || elements.countStalled.innerText !== 2) throw new Error("remediateLoad not idempotent");
 
 // Uncontracted CPT 99999 fails closed (DENIED CO-16)
 elements.rawX12Input.value = "ST*837*0001*005010X222A1~BHT*0019*00*U*20260201*1200*CH~NM1*IL*1*M*1****MI*MEM-COMM-001~CLM*CLM-UNK*250~SV1*HC:99999*250*UN*1***1~DTP*472*D8*20260115~";
@@ -291,24 +316,31 @@ def test_launch_ui_restricts_static_serving_to_dashboard_only(tmp_path: Path):
     (serve_dir / "dashboard.html").write_text("<html><body>OK</body></html>", encoding="utf-8")
     (serve_dir / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
 
-    server, port = launch_ui.create_dashboard_server(serve_dir=str(serve_dir), start_port=18080)
+    with pytest.raises(ValueError):
+        launch_ui.create_dashboard_server(serve_dir=str(serve_dir), start_port=-1)
+
+    server, port = launch_ui.create_dashboard_server(serve_dir=str(serve_dir), start_port=0)
+    assert port > 0
+    assert server.allow_reuse_address is (os.name != "nt")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        # Allowed paths return 200
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/dashboard.html?tab=verification") as resp:
+        # Allowed paths return 200 (isolated from ambient HTTP_PROXY/http_proxy env vars)
+        with opener.open(f"http://127.0.0.1:{port}/dashboard.html?tab=verification", timeout=5) as resp:
             assert resp.status == 200
             assert b"OK" in resp.read()
 
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as resp:
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=5) as resp:
             assert resp.status == 200
             assert b"OK" in resp.read()
 
         # Disallowed paths (.git, sibling files, traversal) must return 404
         for blocked in ("/.git/HEAD", "/secret.txt", "/scripts/launch_ui.py", "/../configs/pricing_hub_config.yaml"):
             with pytest.raises(urllib.error.HTTPError) as exc_info:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}{blocked}")
+                opener.open(f"http://127.0.0.1:{port}{blocked}", timeout=5)
             assert exc_info.value.code == 404
+            exc_info.value.close()
     finally:
         server.shutdown()
         server.server_close()
@@ -320,6 +352,7 @@ def test_cli_scripts_fail_closed_and_support_no_sample_audit(repo_root: Path, tm
         [sys.executable, str(repo_root / "scripts" / "run_ingestion.py"), "--contracts-dir", str(tmp_path / "missing")],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc_ing.returncode != 0
     assert "INGESTION STATUS: FAILED" in proc_ing.stdout
@@ -335,6 +368,7 @@ def test_cli_scripts_fail_closed_and_support_no_sample_audit(repo_root: Path, tm
         ],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc_ver_missing.returncode != 0
 
@@ -351,11 +385,13 @@ def test_cli_scripts_fail_closed_and_support_no_sample_audit(repo_root: Path, tm
         ],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc_dental.returncode != 0
     assert "SAMPLE AUDIT TRAIL" not in proc_dental.stdout
 
     # 4. run_verification.py on raw X12 without ground truth does NOT falsely print 100% parity
+    custom_x12_dash = tmp_path / "x12_dash.html"
     proc_x12 = subprocess.run(
         [
             sys.executable,
@@ -364,22 +400,40 @@ def test_cli_scripts_fail_closed_and_support_no_sample_audit(repo_root: Path, tm
             str(repo_root / "data" / "claims_x12" / "sample_837p_professional.x12"),
             "--no-sample-audit",
             "--dashboard-output",
-            str(tmp_path / "x12_dash.html"),
+            str(custom_x12_dash),
         ],
         capture_output=True,
         text=True,
+        timeout=30,
     )
     assert proc_x12.returncode == 0
     assert "100% GROUND TRUTH PARITY ACHIEVED" not in proc_x12.stdout
     assert "ADJUDICATED WITHOUT GROUND TRUTH" in proc_x12.stdout
+    assert str(custom_x12_dash) in proc_x12.stdout
 
 
-def test_pricing_hub_config_yaml_loaded():
+def test_pricing_hub_config_yaml_loaded_and_fails_closed(tmp_path: Path):
     cfg = load_config()
     assert cfg["sla_thresholds"]["stalled_sla_limit_seconds"] == 14400
     assert cfg["sla_thresholds"]["outstanding_warning_seconds"] == 7200
     assert cfg["sla_thresholds"]["max_variance_tolerance"] == 0.0001
     assert cfg["sla_thresholds"]["batch_failure_alert_rate"] == 0.02
+
+    # Explicit empty config_path fails closed
+    with pytest.raises(ValueError):
+        load_config("")
+
+    # UTF-8 BOM YAML config loads cleanly and cache invalidates on file change
+    bom_cfg = tmp_path / "cfg.yaml"
+    bom_cfg.write_bytes("\ufeffsla_thresholds:\n  stalled_sla_limit_seconds: 3600\n".encode("utf-8"))
+    assert load_config(str(bom_cfg))["sla_thresholds"]["stalled_sla_limit_seconds"] == 3600
+    bom_cfg.write_text("sla_thresholds:\n  stalled_sla_limit_seconds: 18000\n", encoding="utf-8")
+    assert load_config(str(bom_cfg))["sla_thresholds"]["stalled_sla_limit_seconds"] == 18000
+
+    # Non-finite, negative, or bool SLA overrides fail closed
+    for bad_override in (float("nan"), float("inf"), -0.01, True):
+        with pytest.raises(ValueError):
+            get_sla_threshold("allowable_tolerance_dollars", 0.01, bad_override)
 
 
 def test_dashboard_theme_selector_icon_only_and_modes(repo_root: Path):

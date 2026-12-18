@@ -13,12 +13,14 @@ def _select_methodology(
     revenue_code: Optional[str],
 ) -> PricingMethodology:
     svc_upper = (service_type or "").upper()
-    if drg_code or "INPATIENT" in svc_upper:
+    if drg_code and drg_code in contract.drg_rules:
         return PricingMethodology.DRG_CASE_RATE
     if contract.find_percent_of_charges_rule(revenue_code):
         return PricingMethodology.PERCENT_OF_CHARGES
     if revenue_code and revenue_code in contract.per_diem_rates:
         return PricingMethodology.PER_DIEM
+    if "INPATIENT" in svc_upper and contract.drg_rules:
+        return PricingMethodology.DRG_CASE_RATE
     if contract.fee_schedule:
         return PricingMethodology.FEE_SCHEDULE
     if contract.drg_rules:

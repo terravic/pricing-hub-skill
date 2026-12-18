@@ -59,6 +59,8 @@ class PricingLoadTracker:
         load_id: Optional[str] = None,
     ) -> PricingLoadRecord:
         """Registers a new pricing load in the pipeline with OUTSTANDING status."""
+        if isinstance(total_claims, bool) or not isinstance(total_claims, int) or total_claims < 0:
+            raise ValueError(f"total_claims must be a non-negative integer, got {total_claims!r}.")
         lid = load_id or f"LOAD-{line_of_business[:4]}-{uuid.uuid4().hex[:6].upper()}"
         now_str = datetime.now(timezone.utc).isoformat()
 
@@ -86,6 +88,13 @@ class PricingLoadTracker:
         has_date_conflict: bool = False,
     ) -> PricingLoadRecord:
         """Updates claim processing counts and checks for bottlenecks/SLAs."""
+        if isinstance(loaded_increment, bool) or loaded_increment < 0:
+            raise ValueError(f"loaded_increment must be non-negative, got {loaded_increment!r}.")
+        if isinstance(failed_increment, bool) or failed_increment < 0:
+            raise ValueError(f"failed_increment must be non-negative, got {failed_increment!r}.")
+        if elapsed_seconds is not None and (isinstance(elapsed_seconds, bool) or elapsed_seconds < 0):
+            raise ValueError(f"elapsed_seconds must be non-negative, got {elapsed_seconds!r}.")
+
         record = self._require_load(load_id)
 
         record.loaded_claims += loaded_increment

@@ -364,6 +364,7 @@ def test_gitignore_does_not_ignore_required_csv_fixtures(repo_root: Path):
             ["git", "-C", str(repo_root), "check-ignore", rel],
             capture_output=True,
             text=True,
+            timeout=30,
         )
         assert proc.returncode == 1, f"{rel} is unexpectedly gitignored: {proc.stdout}"
 
@@ -479,3 +480,117 @@ def test_raw_x12_dtp472_after_sv1_bht_medicaid_abf_and_multi_claim(repo_root: Pa
     assert [cl.claim_id for cl in claims2] == ["CLM-MULTI-1", "CLM-MULTI-2"]
     assert claims2[0].lines[0].service_date == "2026-01-10"
     assert claims2[1].lines[0].service_date == "2026-01-15"
+
+
+def test_parsers_bom_handling_and_schema_boundary_validation(tmp_path: Path):
+    # 1. ContractParser: reject invalid DRG outlier fields, non-str POC prefix, non-dict clauses, empty dir
+    cp = ContractParser()
+    assert "dir" in cp.load_directory("")["errors"]
+
+    bad_contract = tmp_path / "bad_drg_poc.yaml"
+    bad_contract.write_text(
+        "contract_id: CTR-BAD-SCHEMA\n"
+        "contract_name: Bad Schema\n"
+        "line_of_business: COMMERCIAL\n"
+        "effective_start: '2026-01-01'\n"
+        "effective_end: '2026-12-31'\n"
+        "drg_rules:\n"
+        "  '470':\n"
+        "    drg_code: '470'\n"
+        "    description: Hip\n"
+        "    base_rate: 10000\n"
+        "    relative_weight: 1.5\n"
+        "    outlier_threshold: .nan\n"
+        "    outlier_marginal_rate: 1.5\n"
+        "percent_of_charges_rules:\n"
+        "  - category: Supplies\n"
+        "    revenue_code_prefix: 270\n"
+        "    percent_allowable: 0.6\n"
+        "contract_clauses:\n"
+        "  - not-a-dict\n",
+        encoding="utf-8",
+    )
+    card, errs = cp.parse_file(str(bad_contract))
+    assert card is None
+    assert any("outlier_threshold" in e for e in errs)
+    assert any("revenue_code_prefix" in e for e in errs)
+    assert any("contract_clauses" in e for e in errs)
+
+    # UTF-8 BOM contract JSON parses cleanly
+    bom_contract = tmp_path / "bom_contract.json"
+    bom_contract.write_bytes(("\ufeff" + json.dumps({
+        "contract_id": "CTR-BOM-1",
+        "contract_name": "BOM Contract",
+        "line_of_business": "COMMERCIAL",
+        "provider_npi_list": ["1111111111"],
+        "effective_start": "2026-01-01",
+        "effective_end": "2026-12-31",
+        "fee_schedule": {"99214": 150.0},
+    })).encode("utf-8"))
+    bom_card, bom_errs = cp.parse_file(str(bom_contract))
+    assert bom_card is not None and bom_errs == []
+
+    # 2. PolicyParser: reject null/str list fields, bad timely_filing_limit_days, empty dir
+    pp = PolicyParser()
+    assert "dir" in pp.load_directory("")["errors"]
+
+    bad_policy = tmp_path / "bad_policy_types.json"
+    bad_policy.write_text(json.dumps([
+        {
+            "policy_id": "POL-BAD-LIST",
+            "policy_title": "Bad Lists",
+            "policy_type": "CMS_NCD",
+            "paragraph_id": "P1",
+            "rule_action": "ALLOW",
+            "citation_text": "Cite",
+            "rule_description": "Desc",
+            "target_procedure_codes": "93000",
+            "required_modifiers": None,
+            "timely_filing_limit_days": True,
+        }
+    ]), encoding="utf-8")
+    rules, p_errs = pp.parse_file(str(bad_policy))
+    assert rules == []
+    assert any("target_procedure_codes" in e for e in p_errs)
+    assert any("required_modifiers" in e for e in p_errs)
+    assert any("timely_filing_limit_days" in e for e in p_errs)
+
+    # 3. X12ClaimLoader: BOM raw 837D starting with ST* still rejected as DENTAL; BOM JSON & null/zero/NaN edges
+    bom_x12 = tmp_path / "bom_dental.x12"
+    bom_x12.write_bytes(
+        "\ufeffST*837*0001*005010X224A2~BHT*0019*00*D1*20260115*1200*CH~CLM*CLM-BOM-DENT*85~SV3*AD:D0120*85**1~SE*4*0001~".encode("utf-8")
+    )
+    loader = X12ClaimLoader()
+    claims, rejected, errs = loader.load_claims_file(str(bom_x12))
+    assert errs == [] and claims == [] and len(rejected) == 1
+    assert "DENTAL" in rejected[0]["reason"]
+
+    bom_loops = tmp_path / "bom_loops.json"
+    bom_loops.write_bytes(("\ufeff" + json.dumps([
+        {
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "COMMERCIAL",
+            "loop_2010aa": None,
+            "loop_2010ba": None,
+            "loop_2300": {"claim_id": "CLM-ZERO-UNITS", "total_charge_amount": 0.0, "clm_02": 999.0},
+            "loop_2400": [{"sv1": {"procedure_code": "99214", "charge_amount": 0.0, "units": 0.0}}],
+        },
+        {
+            "claim_id": "CLM-NAN-BILLED",
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "COMMERCIAL",
+            "member_id": "MEM-1",
+            "billing_provider_npi": "1982730192",
+            "rendering_provider_npi": "1982730192",
+            "principal_diagnosis": "I10",
+            "secondary_diagnoses": None,
+            "metadata": None,
+            "total_billed_amount": float("nan"),
+            "lines": [{"line_number": 1, "procedure_code": "99214", "billed_amount": 100.0}],
+        },
+    ])).encode("utf-8"))
+    claims_l, rejected_l, errs_l = loader.load_claims_file(str(bom_loops))
+    assert len(claims_l) == 1
+    assert claims_l[0].total_billed_amount == 0.0
+    assert claims_l[0].lines[0].units == 0.0
+    assert len(errs_l) == 1 and "finite" in errs_l[0].lower()

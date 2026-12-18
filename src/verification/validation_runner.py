@@ -84,8 +84,8 @@ class ValidationRunner:
         allowable_tolerance: Optional[float] = None,
         max_variance_tolerance: Optional[float] = None,
     ):
-        resolved_contracts = contracts_dir or resolve_data_path("contracts")
-        resolved_policies = policies_dir or resolve_data_path("policies")
+        resolved_contracts = resolve_data_path("contracts") if contracts_dir is None else contracts_dir
+        resolved_policies = resolve_data_path("policies") if policies_dir is None else policies_dir
 
         self.contract_parser = ContractParser()
         self.contract_load_results = self.contract_parser.load_directory(resolved_contracts)
@@ -119,7 +119,7 @@ class ValidationRunner:
                 load_errors.append(f"Failed to parse raw X12 file: {exc}")
             return
 
-        with open(claims_file_path, "r", encoding="utf-8") as f:
+        with open(claims_file_path, "r", encoding="utf-8-sig") as f:
             raw_claims = json.load(f)
         if isinstance(raw_claims, dict):
             raw_claims = [raw_claims]
@@ -136,7 +136,18 @@ class ValidationRunner:
                     root_cause=f"Claim item at index {idx} must be a JSON object, got {type(raw).__name__}",
                 ))
                 continue
-            claim, err = self.claim_loader.load_claim_from_dict(raw)
+            try:
+                claim, err = self.claim_loader.load_claim_from_dict(raw)
+            except (KeyError, TypeError, ValueError) as exc:
+                claim_id = str(raw.get("claim_id") or f"INDEX-{idx}")
+                yield _ClaimInput(error_discrepancy=_make_error_discrepancy(
+                    claim_id=claim_id,
+                    discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
+                    expected_disposition=_DISP_VALID_CLAIM,
+                    calculated_disposition=_DISP_PARSE_ERROR,
+                    root_cause=f"Failed to parse claim {claim_id}: {exc}",
+                ))
+                continue
             if not claim:
                 yield _ClaimInput(
                     error_discrepancy=_scope_rejection_discrepancy(raw.get("claim_id", "UNKNOWN"), err)
@@ -237,7 +248,7 @@ class ValidationRunner:
             "failed_claims": failed_claims,
             "ground_truth_checked_claims": ground_truth_checked_claims,
             "unverified_claims": unverified_claims,
-            "ground_truth_verified": ground_truth_checked_claims > 0 and failed_claims == 0,
+            "ground_truth_verified": ground_truth_checked_claims > 0 and failed_claims == 0 and not load_errors,
             "concordance_rate": concordance_rate,
             "total_billed": round(total_billed, 2),
             "total_allowable": round(total_allowable, 2),

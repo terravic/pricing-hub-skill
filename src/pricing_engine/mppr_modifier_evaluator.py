@@ -118,10 +118,11 @@ class MPPRModifierEvaluator:
                 reduce_50_codes.update(pol.target_procedure_codes)
                 if reduce_50_citation is None:
                     reduce_50_citation = citation
-            if mod25_citation is None and "25" in pol.required_modifiers:
+            if "25" in pol.required_modifiers:
                 mod25_em_codes.update(pol.target_procedure_codes)
-                mod25_citation = citation
-                mod25_carc = pol.denial_carc or CARC_MISSING_INFO
+                if mod25_citation is None:
+                    mod25_citation = citation
+                    mod25_carc = pol.denial_carc or CARC_MISSING_INFO
             if pol.required_diagnosis_codes:
                 req_diags = frozenset(pol.required_diagnosis_codes)
                 for code in pol.target_procedure_codes:

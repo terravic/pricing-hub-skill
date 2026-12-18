@@ -413,3 +413,63 @@ def test_high_dollar_suspension_boundary_and_untimely_precedence(test_setup):
     priced_uhd = router.price_claim(untimely_hd, contract, policies)
     assert priced_uhd.overall_disposition == ClaimLineDisposition.DENIED
     assert priced_uhd.lines[0].denial_reason_code == "CO-29"
+
+
+def test_router_metadata_drg_fallback_and_multi_mod25_policies(test_setup):
+    from src.models.policy_models import PolicyRule, PolicyType, RuleAction
+
+    router = test_setup["router"]
+    contract = test_setup["contract"]
+    policies = list(test_setup["policies"])
+
+    # 1. Claim-level metadata drg_code prices DRG once across multi-line encounter (parity with DRGFacilityCalculator)
+    claim_meta_drg = Claim(
+        claim_id="TEST-META-DRG",
+        claim_type=ClaimType.FACILITY,
+        line_of_business=LineOfBusiness.COMMERCIAL,
+        member_id="MEM-COMM-001",
+        billing_provider_npi="1548291034",
+        rendering_provider_npi="1548291034",
+        principal_diagnosis="M16.11",
+        lines=[
+            ClaimLine(line_number=1, procedure_code="0001", revenue_code="0110", billed_amount=15000.0),
+            ClaimLine(line_number=2, procedure_code="0001", revenue_code="0360", billed_amount=15000.0),
+        ],
+        total_billed_amount=30000.0,
+        metadata={"drg_code": "470"},
+    )
+    priced_drg = router.price_claim(claim_meta_drg, contract, policies)
+    assert priced_drg.total_allowable == 20475.00
+    assert priced_drg.lines[0].pricing_methodology == PricingMethodology.DRG_CASE_RATE
+    assert priced_drg.lines[1].allowable_amount == 0.00
+
+    # 2. Second Modifier -25 policy adds its target E&M codes to the compiled index
+    extra_mod25 = PolicyRule(
+        policy_id="PAYER-RP-110",
+        policy_title="New Patient E&M Modifier -25",
+        policy_type=PolicyType.COMMERCIAL_REIMBURSEMENT,
+        paragraph_id="Paragraph 1.1",
+        target_procedure_codes=["99204"],
+        rule_action=RuleAction.ALLOW,
+        citation_text="PAYER-RP-110",
+        rule_description="Requires mod 25 for 99204 with same-day surgery",
+        required_modifiers=["25"],
+        denial_carc="CO-16",
+    )
+    claim_99204 = Claim(
+        claim_id="TEST-MOD25-SECOND-POL",
+        claim_type=ClaimType.PROFESSIONAL,
+        line_of_business=LineOfBusiness.COMMERCIAL,
+        member_id="MEM-COMM-001",
+        billing_provider_npi="1982730192",
+        rendering_provider_npi="1982730192",
+        principal_diagnosis="M23.22",
+        lines=[
+            ClaimLine(line_number=1, procedure_code="99204", billed_amount=300.0, modifiers=[]),
+            ClaimLine(line_number=2, procedure_code="29881", billed_amount=3000.0),
+        ],
+        total_billed_amount=3300.0,
+    )
+    priced_99204 = router.price_claim(claim_99204, contract, policies + [extra_mod25])
+    assert priced_99204.lines[0].disposition == ClaimLineDisposition.DENIED
+    assert priced_99204.lines[0].denial_reason_code == "CO-16"

@@ -12,7 +12,7 @@ class MemberPickCog:
 
     def resolve_member(self, member_id: str) -> Optional[Dict[str, Any]]:
         record = self.members.get(member_id)
-        if not record or not record.get("active", False):
+        if not isinstance(record, dict) or not record.get("active", False):
             return None
         return {
             "member_id": record["member_id"],

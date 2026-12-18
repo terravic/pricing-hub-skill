@@ -56,10 +56,10 @@ class DiscrepancyDetector:
 
     @staticmethod
     def has_ground_truth(ground_truth: Dict[str, Any]) -> bool:
-        """Returns True if ground_truth contains explicit allowable expectations."""
+        """Returns True if ground_truth contains explicit non-null allowable expectations."""
         return (
-            "expected_total_allowable" in ground_truth
-            or "expected_allowable_amount" in ground_truth
+            ground_truth.get("expected_total_allowable") is not None
+            or ground_truth.get("expected_allowable_amount") is not None
         )
 
     @staticmethod
@@ -149,8 +149,9 @@ class DiscrepancyDetector:
             include_delta_suffix=True,
         )
 
+        raw_line_exps = ground_truth.get("line_expectations") or []
         line_expectations = {
-            le["line_number"]: le for le in ground_truth.get("line_expectations", [])
+            le["line_number"]: le for le in raw_line_exps if isinstance(le, dict) and "line_number" in le
         }
         for calc_line in calculated.lines:
             exp_line = line_expectations.get(calc_line.line_number)

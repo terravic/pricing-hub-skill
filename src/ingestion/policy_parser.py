@@ -34,6 +34,14 @@ def _coerce_items(raw: Any) -> List[Any]:
     return []
 
 
+_LIST_POLICY_FIELDS = (
+    "target_procedure_codes",
+    "required_diagnosis_codes",
+    "bundled_exclusive_codes",
+    "required_modifiers",
+)
+
+
 def _parse_single_policy_item(idx: int, item: Any) -> Tuple[Optional[PolicyRule], List[str]]:
     if not isinstance(item, dict):
         return None, [f"Item {idx} must be an object, got {type(item).__name__}"]
@@ -55,6 +63,21 @@ def _parse_single_policy_item(idx: int, item: Any) -> Tuple[Optional[PolicyRule]
         RuleAction(item["rule_action"])
     except ValueError:
         return None, [f"Item {idx} has invalid rule_action: '{item['rule_action']}'"]
+
+    field_errors: List[str] = []
+    for list_field in _LIST_POLICY_FIELDS:
+        if list_field in item:
+            val = item[list_field]
+            if not isinstance(val, list) or any(not isinstance(elem, str) for elem in val):
+                field_errors.append(f"Item {idx} field '{list_field}' must be a list of strings")
+
+    if "timely_filing_limit_days" in item and item["timely_filing_limit_days"] is not None:
+        days = item["timely_filing_limit_days"]
+        if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+            field_errors.append(f"Item {idx} has invalid timely_filing_limit_days: {days!r}")
+
+    if field_errors:
+        return None, field_errors
 
     try:
         return PolicyRule.from_dict(item), []
@@ -210,12 +233,15 @@ class PolicyParser:
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all policy files in a directory."""
         results: Dict[str, Any] = {"loaded_rules": 0, "failed_files": 0, "errors": {}}
+        if not isinstance(dir_path, str) or not dir_path.strip():
+            results["errors"]["dir"] = [f"Directory does not exist: {dir_path!r}"]
+            return results
         directory = Path(dir_path)
-        if not directory.exists():
+        if not directory.is_dir():
             results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
             return results
 
-        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+        entries = sorted((p for p in directory.iterdir() if p.is_file()), key=lambda p: p.name)
         structured = [p for p in entries if p.suffix.lower() in STRUCTURED_EXTENSIONS]
         pdfs = [p for p in entries if p.suffix.lower() == ".pdf"]
 

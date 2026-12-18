@@ -1,6 +1,7 @@
 """Bottleneck Identification & Root-Cause Diagnostic Analyzer."""
 
 from datetime import datetime, timedelta, timezone
+import math
 from typing import Optional, Tuple
 from src.config import get_sla_threshold
 from src.models.monitoring_models import (
@@ -9,6 +10,7 @@ from src.models.monitoring_models import (
     LoadStatus,
 )
 from src.models.contract_models import ContractRateCard
+from src.monitoring.alert_dispatcher import _format_duration
 
 
 class BottleneckAnalyzer:
@@ -37,10 +39,10 @@ class BottleneckAnalyzer:
         Returns (BottleneckReason, details, remediation_action).
         """
         if has_date_conflict:
-            date_window = f"{contract.effective_start} - {contract.effective_end}" if contract else " - "
+            date_window = f"[{contract.effective_start} - {contract.effective_end}] " if contract else ""
             return (
                 BottleneckReason.RATE_CARD_DATE_OVERLAP,
-                f"Rate card effective dates [{date_window}] overlap with an existing active schedule for contract {record.contract_id}.",
+                f"Rate card effective dates {date_window}overlap with an existing active schedule for contract {record.contract_id}.",
                 "Resolve date window boundaries in contract metadata before re-ingesting.",
             )
 
@@ -76,10 +78,11 @@ class BottleneckAnalyzer:
             and is_incomplete
             and record.elapsed_seconds > self.outstanding_warning_seconds
         ):
-            limit_mins = self.outstanding_warning_seconds // 60
+            elapsed_label = _format_duration(record.elapsed_seconds)
+            limit_label = _format_duration(self.outstanding_warning_seconds)
             return (
                 BottleneckReason.DEPENDENCY_TIMEOUT,
-                f"Load processing time ({record.elapsed_seconds // 60} mins) exceeded outstanding threshold ({limit_mins} mins).",
+                f"Load processing time ({elapsed_label}) exceeded outstanding threshold ({limit_label}).",
                 "Restart pricing ingestion worker or inspect queue deadlocks.",
             )
 
@@ -97,9 +100,17 @@ class BottleneckAnalyzer:
             return "STALLED - ETA PAUSED"
 
         remaining = max(0, record.total_claims - (record.loaded_claims + record.failed_claims))
-        if throughput_claims_per_sec <= 0:
+        if (
+            isinstance(throughput_claims_per_sec, bool)
+            or not isinstance(throughput_claims_per_sec, (int, float))
+            or not math.isfinite(throughput_claims_per_sec)
+            or throughput_claims_per_sec <= 0
+        ):
             return "UNKNOWN"
 
         secs_needed = remaining / throughput_claims_per_sec
-        eta_dt = datetime.now(timezone.utc) + timedelta(seconds=secs_needed)
+        try:
+            eta_dt = datetime.now(timezone.utc) + timedelta(seconds=secs_needed)
+        except OverflowError:
+            return "UNKNOWN"
         return eta_dt.strftime("%Y-%m-%d %H:%M:%S UTC")

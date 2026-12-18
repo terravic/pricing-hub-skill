@@ -3,7 +3,7 @@ name: pricing-hub-skill
 description: >-
   Automates healthcare contract and reimbursement policy ingestion, allowable amount verification,
   and real-time pricing load monitoring. Automatically generates and adapts the interactive UI dashboard
-  at src/ui/dashboard.html and provides the dashboard link upon completing any requested task.
+  at output/dashboard.html (from the read-only template src/ui/dashboard.html) and provides the dashboard link upon completing any requested task.
   Use this skill when ingesting provider contracts and rate cards, pricing professional (837P) and facility (837I)
   claims across Commercial, Medicare, and Medicaid, tracking pipeline loads (Loaded/Outstanding/Stalled),
   pinpointing migration bottlenecks, detecting pricing discrepancies, and generating verifiable audit trails with policy citations.
@@ -52,7 +52,7 @@ The **Pricing Hub Skill** provides an end-to-end autonomous capability for inges
 >        input_file="path/to/file",     # If user provided a custom file
 >    )
 >    ```
->    This writes the primary skill output to `output/dashboard.html` and synchronizes `dashboard.html`.
+>    This writes the primary skill output to `output/dashboard.html` (pass `sync_root=True` to also synchronize root `dashboard.html`) without mutating the read-only template `src/ui/dashboard.html`.
 > 3. **Interactive Artifact Harness Output**:
 >    If you are running in an agent harness that provides an artifact creation tool (such as `write_to_file` in the conversation artifact directory):
 >    - You MUST create or update the dashboard artifact file `dashboard.html` with `UserFacing: true` containing the contents of `output/dashboard.html`.
@@ -109,13 +109,13 @@ python3 scripts/monitor_loads.py
 - **Alert Dispatch**: Emits real-time `CRITICAL` or `WARNING` alerts with actionable remediation steps.
 
 ### Step 4: Automatic Dashboard Generation & Interactive Inspector
-Upon completing ANY requested task (such as contract ingestion, single .x12 claim adjudication, golden dataset verification, or pipeline monitoring), the skill automatically creates and updates the unified interactive dashboard at `src/ui/dashboard.html`.
+Upon completing ANY requested task (such as contract ingestion, single .x12 claim adjudication, golden dataset verification, or pipeline monitoring), the skill automatically generates and updates the unified interactive dashboard at `output/dashboard.html` from the read-only template `src/ui/dashboard.html`.
 
 - **Agent Operating Directive**:
-  - Always verify that `src/ui/dashboard.html` is generated/updated upon task completion.
-  - In your final response to the user, always provide a clickable relative link to [dashboard.html](src/ui/dashboard.html) along with instructions to inspect the results visually or run `python3 scripts/launch_ui.py`.
-- **Interactive Capabilities in `src/ui/dashboard.html`**:
-  - **Light & Dark Mode**: Persistent toggle switch using CSS custom variables.
+  - Always verify that `output/dashboard.html` is generated/updated upon task completion (never mutate `src/ui/dashboard.html`).
+  - In your final response to the user, always provide a clickable relative link to [dashboard.html](output/dashboard.html) along with instructions to inspect the results visually or run `python3 scripts/launch_ui.py`.
+- **Interactive Capabilities in `output/dashboard.html`**:
+  - **Light / Dark / System Theme Selector**: Persistent 3-way icon selector using scoped `:root[data-theme="dark"]` CSS custom properties.
   - **1. Ingestion Inspector**: Search and inspect active fee schedules, DRG hospital base rates, and CMS policies with an interactive dual-pane view-only editor comparing raw documents (PDF/contract text) side-by-side with normalized parsed JSON domain models.
   - **2. Interactive Adjudicator**: Real-time claim calculator for CPTs, modifiers (-25, -26, -TC, -51), and timely filing rules.
   - **3. Verification Parity & Claim Inspector**: Batch parity explorer for the 100 Golden Claims combined with an interactive dual-pane inspector displaying raw ANSI ASC X12 EDI streams (.x12 / .edi) side-by-side with normalized structured JSON domain models, live scope gate evaluation, and step-by-step Chain-of-Thought logs.

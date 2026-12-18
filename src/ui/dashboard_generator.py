@@ -6,8 +6,10 @@ dashboard to output/dashboard.html without mutating the source template in place
 
 from functools import lru_cache
 import html
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Optional, Dict, Any, Tuple
 from src.config import REPO_ROOT
 
@@ -58,17 +60,17 @@ _LOAD_CLAIM_ITEM_RE = re.compile(r"loadClaimItem\('[0-9a-zA-Z_-]+', false\);")
 
 
 @lru_cache(maxsize=4)
-def _read_template_cached(template_path: str, mtime_ns: int) -> str:
+def _read_template_cached(template_path: str, mtime_ns: int, size: int) -> str:
     return Path(template_path).read_text(encoding="utf-8")
 
 
 def _load_dashboard_template() -> str:
     template = Path(DASHBOARD_PATH)
     try:
-        mtime_ns = template.stat().st_mtime_ns
+        stat = template.stat()
     except FileNotFoundError as exc:
         raise FileNotFoundError(f"Dashboard template not found at {DASHBOARD_PATH}") from exc
-    return _read_template_cached(DASHBOARD_PATH, mtime_ns)
+    return _read_template_cached(DASHBOARD_PATH, stat.st_mtime_ns, stat.st_size)
 
 
 def _infer_route(
@@ -124,8 +126,20 @@ def _select_x12_sample(content: str, file_lower: str) -> str:
 
 
 def _write_text(path: Path, content: str) -> None:
+    """Writes UTF-8 text atomically via a same-directory temp file (closed before replace for Windows)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _format_results_summary(results: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -217,7 +231,9 @@ def generate_dashboard(
     if file_lower.endswith(_X12_EXTENSIONS):
         content = _select_x12_sample(content, file_lower)
 
-    if output_path:
+    if output_path is not None:
+        if not isinstance(output_path, str) or not output_path.strip():
+            raise ValueError("output_path must be a non-empty file path.")
         _write_text(Path(output_path), content)
         return output_path
 
@@ -227,7 +243,11 @@ def generate_dashboard(
     return "output/dashboard.html"
 
 
-def print_dashboard_banner(task_name: str = "Requested Task", claims_file: Optional[str] = None):
+def print_dashboard_banner(
+    task_name: str = "Requested Task",
+    claims_file: Optional[str] = None,
+    output_path: str = "output/dashboard.html",
+):
     """Prints a standardized banner indicating the dashboard has been adapted and generated as a skill output."""
     view_hint = ""
     if claims_file:
@@ -236,7 +256,7 @@ def print_dashboard_banner(task_name: str = "Requested Task", claims_file: Optio
     print("\n" + "=" * 65)
     print(f"[+] SKILL OUTPUT GENERATED FOR: {task_name.upper()}")
     print("=" * 65)
-    print(f"[*] Primary Skill Output : output/dashboard.html{view_hint}")
+    print(f"[*] Primary Skill Output : {output_path}{view_hint}")
     print("[*] Source UI Template   : src/ui/dashboard.html")
     print("[*] Launch Local Server  : python3 scripts/launch_ui.py")
     print("[*] Copyable URL         : http://localhost:8080/dashboard.html")

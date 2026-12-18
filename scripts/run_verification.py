@@ -78,7 +78,7 @@ def main():
 
     try:
         results = runner.run_validation(args.claims_file)
-    except (FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"[!] Verification error: {exc}")
         sys.exit(1)
 
@@ -124,13 +124,17 @@ def main():
     print("VERIFICATION COMPLETED.")
     print("=================================================================")
 
-    generate_dashboard(
+    out_path = generate_dashboard(
         results=results,
         task_type="verification",
         claims_file=args.claims_file,
         output_path=args.dashboard_output,
     )
-    print_dashboard_banner(task_name="Allowable Amount Verification", claims_file=args.claims_file)
+    print_dashboard_banner(
+        task_name="Allowable Amount Verification",
+        claims_file=args.claims_file,
+        output_path=out_path,
+    )
 
     if has_failures:
         sys.exit(1)

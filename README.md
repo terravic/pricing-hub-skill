@@ -163,7 +163,7 @@ The 11 tasks below illustrate the skill's primary capabilities and operational p
 - **Action**: `pytest tests/test_cog_integration.py -v`
 
 ### Task 11: Interactive Process Inspector Dashboard
-- **Description**: Provides a unified web interface with Light and Dark modes to inspect raw X12 files, test ad-hoc claim calculations, verify batch parity, and remediate pipeline bottlenecks.
+- **Description**: Provides a unified web interface with Light, Dark, and System theme modes to inspect raw X12 files, test ad-hoc claim calculations, verify batch parity, and remediate pipeline bottlenecks.
 - **Input File**: `src/ui/dashboard.html` (renders data from `data/claims_x12/` and `data/contracts/`)
 - **Prompt Example**:
   ```text
@@ -285,8 +285,8 @@ pricing-hub-skill/
 The skill includes an interactive, zero-dependency visual interface designed for direct rendering in iframe environments or standalone web browsers.
 
 ### Automatic Post-Task Dashboard Generation:
-Whenever any skill task finishes (contract ingestion, single claim .x12 parsing, golden dataset parity verification, or pipeline migration monitoring), the skill automatically generates `output/dashboard.html` (and synchronizes `dashboard.html` and `src/ui/dashboard.html`) with the run's data as a primary skill output, providing an immediate visual inspection surface.
-- **Light and Dark Mode Toggle**: Persistent theme switcher powered by CSS custom properties, allowing users to alternate between clean enterprise light and dark themes.
+Whenever any skill task finishes (contract ingestion, single claim .x12 parsing, golden dataset parity verification, or pipeline migration monitoring), the skill automatically generates `output/dashboard.html` from the read-only template `src/ui/dashboard.html` (and optionally synchronizes root `dashboard.html` when `sync_root=True`) with the run's data as a primary skill output, providing an immediate visual inspection surface.
+- **Light / Dark / System Theme Selector**: Persistent 3-way icon theme selector powered by scoped `:root[data-theme="dark"]` CSS custom properties with automatic OS preference tracking.
 - **1. Ingestion Inspector**: Search and inspect active fee schedules, DRG hospital weights, and CMS LCD/NCD coverage policies, with an interactive dual-pane view-only editor displaying raw files (PDF/contract text) side-by-side with structured parsed JSON models.
 - **2. Interactive Adjudicator**: Real-time claims pricing calculator allowing users to test CPT codes, surgical modifier reductions (-51), split diagnostic components (-26 / -TC), bundling edits, and timely filing rules with immediate allowable calculations.
 - **3. Verification Parity & Claim Inspector**: Interactive browser for the 100-claim Golden Dataset with filtering by line of business, combined with an interactive dual-pane claim workbench displaying raw ANSI ASC X12 EDI streams (.x12 / .edi) side-by-side with normalized structured JSON domain models, live scope gate enforcement, and step-by-step Chain-of-Thought audit logs.

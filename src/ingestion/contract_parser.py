@@ -84,6 +84,16 @@ def _parse_drg_rules(raw: Any, errors: List[str]) -> Dict[str, DRGRule]:
         if not _is_number(rel_weight) or rel_weight <= 0:
             errors.append(f"Invalid DRG relative weight for {code}: {rel_weight}")
             continue
+        if "outlier_threshold" in drg_data:
+            threshold = drg_data["outlier_threshold"]
+            if not _is_number(threshold) or threshold < 0:
+                errors.append(f"Invalid DRG outlier_threshold for {code}: {threshold}")
+                continue
+        if "outlier_marginal_rate" in drg_data:
+            marginal = drg_data["outlier_marginal_rate"]
+            if not _is_number(marginal) or marginal < 0 or marginal > 1.0:
+                errors.append(f"Invalid DRG outlier_marginal_rate for {code}: {marginal}")
+                continue
         try:
             drg_rules[str(code)] = DRGRule(**drg_data)
         except TypeError as exc:
@@ -103,6 +113,10 @@ def _parse_poc_rules(raw: Any, errors: List[str]) -> List[PercentOfChargesRule]:
         pct = rule_data.get("percent_allowable")
         if not _is_number(pct) or pct <= 0 or pct > 1.0:
             errors.append(f"Invalid percent_allowable at index {idx}: {pct}")
+            continue
+        prefix = rule_data.get("revenue_code_prefix")
+        if prefix is not None and not isinstance(prefix, str):
+            errors.append(f"Invalid revenue_code_prefix at index {idx}: expected string or null, got {type(prefix).__name__}")
             continue
         try:
             poc_rules.append(PercentOfChargesRule(**rule_data))
@@ -270,6 +284,15 @@ class ContractParser:
         else:
             provider_npis = [str(n) for n in raw_npis]
 
+        raw_clauses = data.get("contract_clauses")
+        if raw_clauses is None:
+            contract_clauses: Dict[str, str] = {}
+        elif not isinstance(raw_clauses, dict):
+            errors.append("Field 'contract_clauses' must be a mapping")
+            contract_clauses = {}
+        else:
+            contract_clauses = {str(k): str(v) for k, v in raw_clauses.items()}
+
         contract_id = str(data["contract_id"])
         if start_dt is not None and end_dt is not None:
             self._check_date_overlaps(contract_id, lob, start_dt, end_dt, provider_npis, errors)
@@ -289,7 +312,7 @@ class ContractParser:
             percent_of_charges_rules=poc_rules,
             per_diem_rates=per_diem_rates,
             mppr_rule=mppr_rule,
-            contract_clauses=data.get("contract_clauses", {}),
+            contract_clauses=contract_clauses,
         )
         self._index_contract(card, start_dt, end_dt)
         return card, []
@@ -364,13 +387,16 @@ class ContractParser:
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all contract files in a directory."""
         results: Dict[str, Any] = {"loaded": 0, "failed": 0, "contracts": [], "errors": {}}
+        if not isinstance(dir_path, str) or not dir_path.strip():
+            results["errors"]["dir"] = [f"Directory does not exist: {dir_path!r}"]
+            return results
         directory = Path(dir_path)
-        if not directory.exists():
+        if not directory.is_dir():
             results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
             return results
 
         for entry in sorted(directory.iterdir(), key=lambda p: p.name):
-            if entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
+            if not entry.is_file() or entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
                 continue
             contract, errs = self.parse_file(str(entry))
             if contract:

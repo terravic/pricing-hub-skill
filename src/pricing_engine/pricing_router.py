@@ -154,6 +154,7 @@ class PricingRouter:
         claim: Claim,
         line: ClaimLine,
         contract: ContractRateCard,
+        drg_code: str,
         *,
         drg_priced_for_encounter: bool,
     ) -> PricedClaimLine:
@@ -173,9 +174,9 @@ class PricingRouter:
             allowable_amount=0.00,
             pricing_methodology=PricingMethodology.DRG_CASE_RATE,
             disposition=ClaimLineDisposition.PAID,
-            contract_citations=[self.drg_calc.section_citation(contract, line.drg_code)],
+            contract_citations=[self.drg_calc.section_citation(contract, drg_code)],
             audit_trail=[
-                f"Included in inpatient DRG {line.drg_code} encounter case rate priced on primary line ($0.00 incremental)."
+                f"Included in inpatient DRG {drg_code} encounter case rate priced on primary line ($0.00 incremental)."
             ],
         )
 
@@ -248,9 +249,10 @@ class PricingRouter:
             return _policy_denial(line, med_nec_failure, "Medical necessity failure")
 
         # Inpatient DRG case rate (priced once per encounter to prevent double-counting)
-        if line.drg_code and line.drg_code in contract.drg_rules:
+        drg_code = line.drg_code or (claim.metadata.get("drg_code") if isinstance(claim.metadata, dict) else None)
+        if drg_code and drg_code in contract.drg_rules:
             return self._price_drg_line(
-                claim, line, contract, drg_priced_for_encounter=drg_priced_for_encounter
+                claim, line, contract, drg_code, drg_priced_for_encounter=drg_priced_for_encounter
             )
 
         if line.revenue_code:

@@ -1,5 +1,6 @@
 """Tests for Real-Time Pricing Load Monitoring, Stalled Bottleneck Tracking, and SLAs."""
 
+import pytest
 from src.monitoring.load_tracker import PricingLoadTracker
 from src.monitoring.bottleneck_analyzer import BottleneckAnalyzer
 from src.models.contract_models import ContractRateCard
@@ -117,3 +118,29 @@ def test_dependency_timeout_no_oscillation_and_allows_completion():
     rec_done = tracker.update_progress("LOAD-DONE-SLOW", loaded_increment=500, elapsed_seconds=8000)
     assert rec_done.status == LoadStatus.LOADED
     assert rec_done.bottleneck_reason == BottleneckReason.NONE
+
+
+def test_monitoring_edge_cases_nan_eta_negative_inputs_and_formatting():
+    analyzer = BottleneckAnalyzer(outstanding_warning_seconds=30)
+    rec = PricingLoadRecord("L-EDGE", "CTR-1", "COMMERCIAL", total_claims=100, elapsed_seconds=45)
+
+    # Non-finite or extreme throughput does not crash calculate_eta
+    assert analyzer.calculate_eta(rec, throughput_claims_per_sec=float("nan")) == "UNKNOWN"
+    assert analyzer.calculate_eta(rec, throughput_claims_per_sec=float("inf")) == "UNKNOWN"
+    assert analyzer.calculate_eta(rec, throughput_claims_per_sec=1e-300) == "UNKNOWN"
+
+    # Date conflict without contract avoids "[ - ]" placeholder; sub-minute timeout avoids "0 mins"
+    _, date_details, _ = analyzer.diagnose_load(rec, contract=None, has_date_conflict=True)
+    assert "[ - ]" not in date_details
+    _, timeout_details, _ = analyzer.diagnose_load(rec)
+    assert "45 seconds" in timeout_details and "30 seconds" in timeout_details
+
+    # Negative inputs fail closed
+    tracker = PricingLoadTracker()
+    with pytest.raises(ValueError):
+        tracker.register_load("CTR-1", "COMMERCIAL", -10)
+    tracker.register_load("CTR-1", "COMMERCIAL", 100, "L-NEG")
+    with pytest.raises(ValueError):
+        tracker.update_progress("L-NEG", loaded_increment=-1)
+    with pytest.raises(ValueError):
+        tracker.update_progress("L-NEG", elapsed_seconds=-5)

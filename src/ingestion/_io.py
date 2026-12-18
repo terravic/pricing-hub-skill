@@ -12,7 +12,7 @@ YAML_EXTENSIONS = (".yaml", ".yml")
 def load_structured_file(path: Path | str) -> Any:
     """Loads a JSON or YAML file using C-accelerated YAML loading when available."""
     file_path = Path(path)
-    with open(file_path, "r", encoding="utf-8") as f:
+    with open(file_path, "r", encoding="utf-8-sig") as f:
         if file_path.suffix.lower() in YAML_EXTENSIONS:
             return load_yaml(f)
         return json.load(f)

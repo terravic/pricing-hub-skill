@@ -4,6 +4,7 @@
 import errno
 import functools
 import http.server
+import os
 from pathlib import Path
 import sys
 import urllib.parse
@@ -45,17 +46,26 @@ _ADDR_IN_USE_ERRNOS = frozenset(
 )
 
 
+class _DashboardHTTPServer(http.server.ThreadingHTTPServer):
+    """ThreadingHTTPServer that avoids Windows SO_REUSEADDR port hijacking."""
+
+    allow_reuse_address = os.name != "nt"
+
+
 def create_dashboard_server(
     serve_dir: str = SERVE_DIR,
     start_port: int = PORT,
     host: str = "127.0.0.1",
 ) -> Tuple[http.server.ThreadingHTTPServer, int]:
     """Binds a ThreadingHTTPServer directly onto the first available port without TOCTOU races."""
+    if isinstance(start_port, bool) or not isinstance(start_port, int) or not (0 <= start_port <= 65535):
+        raise ValueError(f"start_port must be an integer between 0 and 65535, got {start_port!r}.")
     handler = functools.partial(RestrictedDashboardHandler, directory=serve_dir)
-    for port in range(start_port, 65535):
+    ports = [0] if start_port == 0 else range(start_port, 65536)
+    for port in ports:
         try:
-            server = http.server.ThreadingHTTPServer((host, port), handler)
-            return server, port
+            server = _DashboardHTTPServer((host, port), handler)
+            return server, int(server.server_address[1])
         except OSError as exc:
             if exc.errno not in _ADDR_IN_USE_ERRNOS:
                 raise

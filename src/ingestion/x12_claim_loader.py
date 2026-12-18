@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import json
+import math
 from typing import Dict, Iterable, Iterator, List, Any, Tuple, Optional
 from src.models.claim_models import (
     Claim,
@@ -92,14 +93,22 @@ def _float_part(parts: List[str], idx: int, default: float = 0.0) -> float:
     if len(parts) <= idx or not parts[idx]:
         return default
     try:
-        return float(parts[idx])
+        val = float(parts[idx])
+        return val if math.isfinite(val) else default
     except ValueError:
         return default
 
 
+def _first_not_none(*values: Any, default: Any = None) -> Any:
+    for val in values:
+        if val is not None:
+            return val
+    return default
+
+
 def _iter_x12_file_segments(file_path: str, chunk_size: int = 65536) -> Iterator[str]:
     """Streams X12 segments from disk in O(n) time without loading multi-copy buffers into RAM."""
-    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+    with open(file_path, "r", encoding="utf-8-sig", errors="ignore") as f:
         seg_delim: Optional[str] = None
         pending: List[str] = []
         while (chunk := f.read(chunk_size)):
@@ -286,7 +295,7 @@ class X12ClaimLoader:
 
     def _load_json_claims_file(self, file_path: str) -> Tuple[List[Claim], List[Dict[str, Any]], List[str]]:
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
+            with open(file_path, "r", encoding="utf-8-sig") as f:
                 content = json.load(f)
         except FileNotFoundError:
             return [], [], [f"Claim file not found: {file_path}"]
@@ -331,7 +340,7 @@ class X12ClaimLoader:
             raise ValueError("loop_2300 must be a JSON object")
 
         claim_id = l2300.get("claim_id") or l2300.get("clm_01", "CLM-X12-001")
-        total_billed = float(l2300.get("total_charge_amount") or l2300.get("clm_02", 0.0))
+        total_billed = _first_not_none(l2300.get("total_charge_amount"), l2300.get("clm_02"), default=0.0)
         claim_type = _resolve_x12_json_claim_type(x12_data)
 
         if "line_of_business" not in x12_data or not x12_data["line_of_business"]:
@@ -342,20 +351,34 @@ class X12ClaimLoader:
         except ValueError as exc:
             raise ValueError(f"Unsupported line_of_business: '{lob_raw}'") from exc
 
-        member_id = x12_data.get("member_id") or x12_data.get("loop_2010ba", {}).get("subscriber_id", "MEM-000")
-        billing_npi = x12_data.get("billing_provider_npi") or x12_data.get("loop_2010aa", {}).get("npi", "0000000000")
+        l2010ba = x12_data.get("loop_2010ba")
+        l2010aa = x12_data.get("loop_2010aa")
+        member_id = x12_data.get("member_id") or (
+            l2010ba.get("subscriber_id", "MEM-000") if isinstance(l2010ba, dict) else "MEM-000"
+        )
+        billing_npi = x12_data.get("billing_provider_npi") or (
+            l2010aa.get("npi", "0000000000") if isinstance(l2010aa, dict) else "0000000000"
+        )
         rendering_npi = x12_data.get("rendering_provider_npi") or billing_npi
         principal_diag = l2300.get("principal_diagnosis", "R05.9")
 
+        raw_l2400 = x12_data.get("loop_2400")
+        if raw_l2400 is None:
+            raw_l2400 = []
+        elif not isinstance(raw_l2400, list):
+            raise ValueError("loop_2400 must be a JSON array")
+
         lines: List[ClaimLine] = []
-        for idx, l2400 in enumerate(x12_data.get("loop_2400", []), start=1):
-            sv1 = l2400.get("sv1", {})
-            sv2 = l2400.get("sv2", {})
+        for idx, l2400 in enumerate(raw_l2400, start=1):
+            if not isinstance(l2400, dict):
+                raise ValueError(f"loop_2400[{idx - 1}] must be a JSON object")
+            sv1 = l2400.get("sv1") if isinstance(l2400.get("sv1"), dict) else {}
+            sv2 = l2400.get("sv2") if isinstance(l2400.get("sv2"), dict) else {}
             lines.append(ClaimLine(
                 line_number=idx,
                 procedure_code=sv1.get("procedure_code") or sv2.get("procedure_code") or "99214",
-                billed_amount=float(sv1.get("charge_amount") or sv2.get("charge_amount") or 0.0),
-                units=float(sv1.get("units") or sv2.get("units") or 1.0),
+                billed_amount=_first_not_none(sv1.get("charge_amount"), sv2.get("charge_amount"), default=0.0),
+                units=_first_not_none(sv1.get("units"), sv2.get("units"), default=1.0),
                 revenue_code=sv2.get("revenue_code"),
                 modifiers=sv1.get("modifiers") or [],
                 service_date=l2400.get("service_date", "2026-01-15"),

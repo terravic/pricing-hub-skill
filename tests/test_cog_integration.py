@@ -142,3 +142,45 @@ def test_member_and_benefit_cogs_fail_closed_on_missing_file(tmp_path: Path):
         MemberPickCog(missing)
     with pytest.raises(FileNotFoundError):
         BenefitAccumulatorCog(missing)
+    # Explicit empty string override must also fail closed (not fall back to default file)
+    with pytest.raises(FileNotFoundError):
+        MemberPickCog("")
+    with pytest.raises(FileNotFoundError):
+        BenefitAccumulatorCog("")
+    # Non-object JSON must fail closed
+    list_file = tmp_path / "list_benefits.json"
+    list_file.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        MemberPickCog(str(list_file))
+
+
+def test_cog_methodology_parity_and_cost_share_bounds(cog_pipeline):
+    # Inpatient revenue code 0110 without DRG resolves to PER_DIEM (matching PricingRouter)
+    c_ctx = cog_pipeline["contract_cog"].resolve_contract(
+        "1548291034", "COMMERCIAL", service_type="FACILITY_INPATIENT", revenue_code="0110"
+    )
+    assert c_ctx is not None
+    assert c_ctx["pricing_methodology"] == "PER_DIEM"
+
+    m_ctx = cog_pipeline["member_cog"].resolve_member("MEM-COMM-001")
+    prof_ctx = cog_pipeline["contract_cog"].resolve_contract("1982730192", "COMMERCIAL", service_type="PROFESSIONAL")
+    # Out-of-range coinsurance > 1.0 is clamped so member_responsibility never exceeds allowable
+    res = cog_pipeline["pricing_cog"].execute_pricing(
+        claim_id="COG-BOUNDS",
+        member_context=m_ctx,
+        benefit_context={"deductible_remaining": 0.0, "coinsurance_percentage": 1.5, "in_network_tier": "TIER_1"},
+        contract_context=prof_ctx,
+        line_data={"procedure_code": "99214", "billed_amount": 250.0},
+    )
+    assert res["member_responsibility"] == 165.00
+    assert res["plan_paid_amount"] == 0.00
+
+    # Non-finite cost-share input fails closed
+    with pytest.raises(ValueError):
+        cog_pipeline["pricing_cog"].execute_pricing(
+            claim_id="COG-NAN",
+            member_context=m_ctx,
+            benefit_context={"deductible_remaining": float("nan"), "coinsurance_percentage": 0.2},
+            contract_context=prof_ctx,
+            line_data={"procedure_code": "99214", "billed_amount": 250.0},
+        )

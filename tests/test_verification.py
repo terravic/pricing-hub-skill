@@ -229,3 +229,54 @@ def test_audit_log_generation():
     md = gen.format_markdown_report(doc)
     assert "### Claim Adjudication Audit Report: `CLM-AUDIT-01`" in md
     assert "Section 3.1" in md
+
+
+def test_validation_runner_malformed_item_bom_and_empty_dir_override(repo_root: Path, tmp_path: Path):
+    # Explicit empty dir override fails closed instead of falling back to default data/contracts
+    bad_runner = ValidationRunner(contracts_dir="", policies_dir="")
+    assert "dir" in bad_runner.contract_load_results["errors"]
+    assert "dir" in bad_runner.policy_load_results["errors"]
+
+    runner = ValidationRunner(
+        contracts_dir=str(repo_root / "data" / "contracts"),
+        policies_dir=str(repo_root / "data" / "policies"),
+    )
+    # Batch with UTF-8 BOM + one malformed claim dict + one valid claim must record PARSE_ERROR without crashing
+    mixed_file = tmp_path / "mixed_bom.json"
+    mixed_file.write_bytes(("\ufeff" + json.dumps([
+        {"claim_id": "CLM-MISSING-FIELDS"},
+        {
+            "claim_id": "CLM-OK-1",
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "COMMERCIAL",
+            "member_id": "MEM-COMM-001",
+            "billing_provider_npi": "1982730192",
+            "rendering_provider_npi": "1982730192",
+            "principal_diagnosis": "I10",
+            "total_billed_amount": 250.0,
+            "expected_total_allowable": 165.0,
+            "expected_disposition": "PAID",
+            "lines": [{"line_number": 1, "procedure_code": "99214", "billed_amount": 250.0}],
+        },
+    ])).encode("utf-8"))
+    res = runner.run_validation(str(mixed_file))
+    assert res["total_claims"] == 2
+    assert res["passed_claims"] == 1
+    assert res["failed_claims"] == 1
+    assert res["discrepancies"][0]["calculated_disposition"] == "PARSE_ERROR"
+
+    # Null ground truth / null line_expectations do not crash DiscrepancyDetector
+    detector = DiscrepancyDetector()
+    assert detector.has_ground_truth({"expected_total_allowable": None}) is False
+    priced = PricedClaim(
+        claim_id="CLM-NULL-LE",
+        total_billed=250.0,
+        total_allowable=165.0,
+        overall_disposition=ClaimLineDisposition.PAID,
+        contract_id="CTR-COMM-2026",
+        lines=[],
+    )
+    assert detector.compare_claim(
+        priced,
+        {"expected_total_allowable": 165.0, "expected_disposition": "PAID", "line_expectations": None},
+    ) == []
