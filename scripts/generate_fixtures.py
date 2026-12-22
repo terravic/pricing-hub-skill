@@ -12,16 +12,127 @@ Produces:
 from collections import Counter
 import csv
 import json
-import os
+from pathlib import Path
+from typing import Any
 
 
-BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+BASE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = BASE_DIR / "data"
+
+_DRG_CATALOG = (
+    ("470", "Major Hip and Knee Joint Replacement w/o MCC", 1.95),
+    ("871", "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC", 1.72),
+    ("194", "Simple Pneumonia & Pleurisy w/ CC", 0.98),
+)
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+
+def _build_drg_rules(
+    base_rate: float,
+    outlier_threshold: float,
+    outlier_marginal_rate: float,
+) -> dict[str, dict[str, Any]]:
+    return {
+        code: {
+            "drg_code": code,
+            "description": description,
+            "base_rate": base_rate,
+            "relative_weight": relative_weight,
+            "outlier_threshold": outlier_threshold,
+            "outlier_marginal_rate": outlier_marginal_rate,
+        }
+        for code, description, relative_weight in _DRG_CATALOG
+    }
+
+
+def _line_expectation(
+    line_number: int,
+    expected_allowable: float,
+    *,
+    expected_disposition: str = "PAID",
+    pricing_methodology: str = "FEE_SCHEDULE",
+    denial_carc: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "line_number": line_number,
+        "expected_allowable": expected_allowable,
+        "expected_disposition": expected_disposition,
+        "pricing_methodology": pricing_methodology,
+        "denial_carc": denial_carc,
+    }
+
+
+def _build_golden_claim(
+    *,
+    claim_id: str,
+    claim_type: str,
+    line_of_business: str,
+    member_id: str,
+    provider_npi: str,
+    principal_diagnosis: str,
+    total_billed_amount: float,
+    lines: list[dict[str, Any]],
+    expected_total_allowable: float,
+    expected_policy_citations: list[str],
+    line_expectations: list[dict[str, Any]],
+    secondary_diagnoses: list[str] | None = None,
+    filing_date: str = "2026-02-01",
+    expected_disposition: str = "PAID",
+    facility_type_code: str | None = None,
+    admission_date: str | None = None,
+    discharge_date: str | None = None,
+) -> dict[str, Any]:
+    claim: dict[str, Any] = {
+        "claim_id": claim_id,
+        "claim_type": claim_type,
+        "line_of_business": line_of_business,
+        "member_id": member_id,
+        "billing_provider_npi": provider_npi,
+        "rendering_provider_npi": provider_npi,
+    }
+    if facility_type_code is not None:
+        claim["facility_type_code"] = facility_type_code
+    claim["principal_diagnosis"] = principal_diagnosis
+    claim["secondary_diagnoses"] = list(secondary_diagnoses) if secondary_diagnoses else []
+    if admission_date is not None:
+        claim["admission_date"] = admission_date
+    if discharge_date is not None:
+        claim["discharge_date"] = discharge_date
+    copied_lines = [
+        {**line, "modifiers": list(line["modifiers"])} if "modifiers" in line else dict(line)
+        for line in lines
+    ]
+    claim.update({
+        "filing_date": filing_date,
+        "total_billed_amount": total_billed_amount,
+        "lines": copied_lines,
+        "expected_total_allowable": expected_total_allowable,
+        "expected_disposition": expected_disposition,
+        "expected_policy_citations": list(expected_policy_citations),
+        "line_expectations": [dict(exp) for exp in line_expectations],
+    })
+    return claim
+
+
+def _build_golden_cohort(
+    id_prefix: str,
+    start: int,
+    end_inclusive: int,
+    **claim_kwargs: Any,
+) -> list[dict[str, Any]]:
+    return [
+        _build_golden_claim(claim_id=f"{id_prefix}-{i:03d}", **claim_kwargs)
+        for i in range(start, end_inclusive + 1)
+    ]
 
 
 def create_contracts():
-    contracts_dir = os.path.join(DATA_DIR, "contracts")
-    os.makedirs(contracts_dir, exist_ok=True)
+    contracts_dir = DATA_DIR / "contracts"
 
     # 1. Commercial Contract
     commercial_contract = {
@@ -50,32 +161,7 @@ def create_contracts():
             "99000": 0.00,     # Specimen handling (Bundled)
             "36415": 15.00,    # Routine venipuncture
         },
-        "drg_rules": {
-            "470": {
-                "drg_code": "470",
-                "description": "Major Hip and Knee Joint Replacement w/o MCC",
-                "base_rate": 10500.00,
-                "relative_weight": 1.95,
-                "outlier_threshold": 45000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-            "871": {
-                "drg_code": "871",
-                "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC",
-                "base_rate": 10500.00,
-                "relative_weight": 1.72,
-                "outlier_threshold": 45000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-            "194": {
-                "drg_code": "194",
-                "description": "Simple Pneumonia & Pleurisy w/ CC",
-                "base_rate": 10500.00,
-                "relative_weight": 0.98,
-                "outlier_threshold": 45000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-        },
+        "drg_rules": _build_drg_rules(10500.00, 45000.00, 0.80),
         "percent_of_charges_rules": [
             {
                 "category": "Unlisted Surgical / Medical Supplies",
@@ -129,32 +215,7 @@ def create_contracts():
             "99000": 0.00,
             "36415": 10.00,
         },
-        "drg_rules": {
-            "470": {
-                "drg_code": "470",
-                "description": "Major Hip and Knee Joint Replacement w/o MCC",
-                "base_rate": 7200.00,
-                "relative_weight": 1.95,
-                "outlier_threshold": 40000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-            "871": {
-                "drg_code": "871",
-                "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC",
-                "base_rate": 7200.00,
-                "relative_weight": 1.72,
-                "outlier_threshold": 40000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-            "194": {
-                "drg_code": "194",
-                "description": "Simple Pneumonia & Pleurisy w/ CC",
-                "base_rate": 7200.00,
-                "relative_weight": 0.98,
-                "outlier_threshold": 40000.00,
-                "outlier_marginal_rate": 0.80,
-            },
-        },
+        "drg_rules": _build_drg_rules(7200.00, 40000.00, 0.80),
         "percent_of_charges_rules": [
             {
                 "category": "Unlisted Hospital Charges",
@@ -201,32 +262,7 @@ def create_contracts():
             "99000": 0.00,
             "36415": 8.00,
         },
-        "drg_rules": {
-            "470": {
-                "drg_code": "470",
-                "description": "Major Hip and Knee Joint Replacement w/o MCC",
-                "base_rate": 6100.00,
-                "relative_weight": 1.95,
-                "outlier_threshold": 35000.00,
-                "outlier_marginal_rate": 0.75,
-            },
-            "871": {
-                "drg_code": "871",
-                "description": "Septicemia or Severe Sepsis w/o MV >96 Hours w/ MCC",
-                "base_rate": 6100.00,
-                "relative_weight": 1.72,
-                "outlier_threshold": 35000.00,
-                "outlier_marginal_rate": 0.75,
-            },
-            "194": {
-                "drg_code": "194",
-                "description": "Simple Pneumonia & Pleurisy w/ CC",
-                "base_rate": 6100.00,
-                "relative_weight": 0.98,
-                "outlier_threshold": 35000.00,
-                "outlier_marginal_rate": 0.75,
-            },
-        },
+        "drg_rules": _build_drg_rules(6100.00, 35000.00, 0.75),
         "percent_of_charges_rules": [
             {
                 "category": "Medicaid Supplies",
@@ -245,18 +281,14 @@ def create_contracts():
         },
     }
 
-    with open(os.path.join(contracts_dir, "commercial_provider_contract.json"), "w", encoding="utf-8") as f:
-        json.dump(commercial_contract, f, indent=2)
-    with open(os.path.join(contracts_dir, "medicare_advantage_contract.json"), "w", encoding="utf-8") as f:
-        json.dump(medicare_contract, f, indent=2)
-    with open(os.path.join(contracts_dir, "medicaid_managed_care_contract.json"), "w", encoding="utf-8") as f:
-        json.dump(medicaid_contract, f, indent=2)
+    _write_json(contracts_dir / "commercial_provider_contract.json", commercial_contract)
+    _write_json(contracts_dir / "medicare_advantage_contract.json", medicare_contract)
+    _write_json(contracts_dir / "medicaid_managed_care_contract.json", medicaid_contract)
     print("Contracts generated.")
 
 
 def create_policies():
-    policies_dir = os.path.join(DATA_DIR, "policies")
-    os.makedirs(policies_dir, exist_ok=True)
+    policies_dir = DATA_DIR / "policies"
 
     cms_policies = [
         {
@@ -349,16 +381,13 @@ def create_policies():
         },
     ]
 
-    with open(os.path.join(policies_dir, "cms_lcd_ncd_policies.json"), "w", encoding="utf-8") as f:
-        json.dump(cms_policies, f, indent=2)
-    with open(os.path.join(policies_dir, "commercial_reimbursement_policies.json"), "w", encoding="utf-8") as f:
-        json.dump(commercial_policies, f, indent=2)
+    _write_json(policies_dir / "cms_lcd_ncd_policies.json", cms_policies)
+    _write_json(policies_dir / "commercial_reimbursement_policies.json", commercial_policies)
     print("Policies generated.")
 
 
 def create_benefits():
-    benefits_dir = os.path.join(DATA_DIR, "benefits")
-    os.makedirs(benefits_dir, exist_ok=True)
+    benefits_dir = DATA_DIR / "benefits"
 
     member_benefits = {
         "MEM-COMM-001": {
@@ -402,14 +431,13 @@ def create_benefits():
         },
     }
 
-    with open(os.path.join(benefits_dir, "member_benefits_accumulators.json"), "w", encoding="utf-8") as f:
-        json.dump(member_benefits, f, indent=2)
+    _write_json(benefits_dir / "member_benefits_accumulators.json", member_benefits)
     print("Benefits generated.")
 
 
 def create_mapping_matrix():
-    matrix_dir = os.path.join(DATA_DIR, "mapping_matrix")
-    os.makedirs(matrix_dir, exist_ok=True)
+    matrix_dir = DATA_DIR / "mapping_matrix"
+    matrix_dir.mkdir(parents=True, exist_ok=True)
 
     rows = [
         {
@@ -502,21 +530,18 @@ def create_mapping_matrix():
         },
     ]
 
-    csv_path = os.path.join(matrix_dir, "rule_to_policy_matrix.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+    csv_path = matrix_dir / "rule_to_policy_matrix.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
-    json_path = os.path.join(matrix_dir, "rule_to_policy_matrix.json")
-    with open(json_path, "w", encoding="utf-8") as f:
-        json.dump(rows, f, indent=2)
+    _write_json(matrix_dir / "rule_to_policy_matrix.json", rows)
     print("Mapping matrix generated.")
 
 
 def create_claim_dispositions():
-    disp_dir = os.path.join(DATA_DIR, "claim_line_dispositions")
-    os.makedirs(disp_dir, exist_ok=True)
+    disp_dir = DATA_DIR / "claim_line_dispositions"
 
     dispositions = [
         {
@@ -566,14 +591,12 @@ def create_claim_dispositions():
         },
     ]
 
-    with open(os.path.join(disp_dir, "disposition_test_cases.json"), "w", encoding="utf-8") as f:
-        json.dump(dispositions, f, indent=2)
+    _write_json(disp_dir / "disposition_test_cases.json", dispositions)
     print("Claim line dispositions generated.")
 
 
 def create_integration_tests():
-    integ_dir = os.path.join(DATA_DIR, "integration_tests")
-    os.makedirs(integ_dir, exist_ok=True)
+    integ_dir = DATA_DIR / "integration_tests"
 
     cog_fixtures = [
         {
@@ -638,14 +661,12 @@ def create_integration_tests():
         },
     ]
 
-    with open(os.path.join(integ_dir, "cog_integration_matrix.json"), "w", encoding="utf-8") as f:
-        json.dump(cog_fixtures, f, indent=2)
+    _write_json(integ_dir / "cog_integration_matrix.json", cog_fixtures)
     print("Integration test fixtures generated.")
 
 
 def create_golden_dataset():
-    golden_dir = os.path.join(DATA_DIR, "golden_dataset")
-    os.makedirs(golden_dir, exist_ok=True)
+    golden_dir = DATA_DIR / "golden_dataset"
 
     # 100 Curated Golden Claims:
     # 1-25: Commercial Professional
@@ -654,574 +675,235 @@ def create_golden_dataset():
     # 66-80: Medicare Advantage Facility
     # 81-90: Medicaid Managed Care Professional
     # 91-100: Medicaid Managed Care Facility
-
-    claims = []
+    claims: list[dict[str, Any]] = []
 
     # --- Commercial Professional (1 to 25) ---
     # Case 1-5: Clean Office visits
-    for i in range(1, 6):
-        cpt = "99214"
-        billed = 250.00
-        allowed = 165.00
-        claims.append({
-            "claim_id": f"CLM-COMM-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1982730192",
-            "rendering_provider_npi": "1982730192",
-            "principal_diagnosis": "I10",
-            "secondary_diagnoses": ["E11.9"],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": cpt,
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 3.1 - Standard Fee Schedule"],
-            "line_expectations": [
-                {
-                    "line_number": 1,
-                    "expected_allowable": allowed,
-                    "expected_disposition": "PAID",
-                    "pricing_methodology": "FEE_SCHEDULE",
-                    "denial_carc": None,
-                }
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-PROF", 1, 5,
+        claim_type="PROFESSIONAL", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1982730192",
+        principal_diagnosis="I10", secondary_diagnoses=["E11.9"],
+        total_billed_amount=250.00,
+        lines=[{"line_number": 1, "procedure_code": "99214", "billed_amount": 250.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=165.00,
+        expected_policy_citations=["Section 3.1 - Standard Fee Schedule"],
+        line_expectations=[_line_expectation(1, 165.00)],
+    ))
 
     # Case 6-10: Office visit + Surgical procedure with MPPR and Modifier -25
-    # Line 1: 99214 with mod 25 ($165.00)
-    # Line 2: 29881 ($1250.00 - primary surgery 100%)
-    # Line 3: 29882 ($1400.00 -> reduced 50% to $700.00)
-    # Total allowed: 165 + 1250 + 700 = 2115.00
-    for i in range(6, 11):
-        billed = 6500.00
-        allowed = 2115.00
-        claims.append({
-            "claim_id": f"CLM-COMM-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1982730192",
-            "rendering_provider_npi": "1982730192",
-            "principal_diagnosis": "M23.22",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "99214",
-                    "billed_amount": 350.00,
-                    "units": 1.0,
-                    "modifiers": ["25"],
-                    "service_date": "2026-01-15",
-                },
-                {
-                    "line_number": 2,
-                    "procedure_code": "29881",
-                    "billed_amount": 3200.00,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                },
-                {
-                    "line_number": 3,
-                    "procedure_code": "29882",
-                    "billed_amount": 2950.00,
-                    "units": 1.0,
-                    "modifiers": ["51"],
-                    "service_date": "2026-01-15",
-                },
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": [
-                "PAYER-RP-109, Paragraph 3.2",
-                "PAYER-RP-042, Paragraph 4.1",
-                "Section 5.1 - Multiple Procedure Reductions",
-            ],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": 165.00, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None},
-                {"line_number": 2, "expected_allowable": 1250.00, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None},
-                {"line_number": 3, "expected_allowable": 700.00, "expected_disposition": "PAID", "pricing_methodology": "MPPR_SURGICAL", "denial_carc": None},
-            ],
-        })
+    # 99214 mod 25 ($165) + 29881 ($1250 @ 100%) + 29882 ($1400 @ 50% = $700) = $2,115.00
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-PROF", 6, 10,
+        claim_type="PROFESSIONAL", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1982730192",
+        principal_diagnosis="M23.22",
+        total_billed_amount=6500.00,
+        lines=[
+            {"line_number": 1, "procedure_code": "99214", "billed_amount": 350.00, "units": 1.0, "modifiers": ["25"], "service_date": "2026-01-15"},
+            {"line_number": 2, "procedure_code": "29881", "billed_amount": 3200.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"},
+            {"line_number": 3, "procedure_code": "29882", "billed_amount": 2950.00, "units": 1.0, "modifiers": ["51"], "service_date": "2026-01-15"},
+        ],
+        expected_total_allowable=2115.00,
+        expected_policy_citations=[
+            "PAYER-RP-109, Paragraph 3.2",
+            "PAYER-RP-042, Paragraph 4.1",
+            "Section 5.1 - Multiple Procedure Reductions",
+        ],
+        line_expectations=[
+            _line_expectation(1, 165.00),
+            _line_expectation(2, 1250.00),
+            _line_expectation(3, 700.00, pricing_methodology="MPPR_SURGICAL"),
+        ],
+    ))
 
-    # Case 11-15: Diagnostic Split (Chest X-ray 71046 with mod 26)
-    for i in range(11, 16):
-        billed = 180.00
-        allowed = 35.00  # 71046-26 professional component
-        claims.append({
-            "claim_id": f"CLM-COMM-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1982730192",
-            "rendering_provider_npi": "1982730192",
-            "principal_diagnosis": "R05.9",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "71046",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": ["26"],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 6.4 - Diagnostic Splitting"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None}
-            ],
-        })
+    # Case 11-15: Diagnostic Split (Chest X-ray 71046 with mod 26 -> $35.00)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-PROF", 11, 15,
+        claim_type="PROFESSIONAL", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1982730192",
+        principal_diagnosis="R05.9",
+        total_billed_amount=180.00,
+        lines=[{"line_number": 1, "procedure_code": "71046", "billed_amount": 180.00, "units": 1.0, "modifiers": ["26"], "service_date": "2026-01-15"}],
+        expected_total_allowable=35.00,
+        expected_policy_citations=["Section 6.4 - Diagnostic Splitting"],
+        line_expectations=[_line_expectation(1, 35.00)],
+    ))
 
-    # Case 16-20: Bundled Specimen Handling Denied (99000 denied under CO-97) + Venipuncture paid ($15.00)
-    for i in range(16, 21):
-        billed = 55.00
-        allowed = 15.00
-        claims.append({
-            "claim_id": f"CLM-COMM-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1982730192",
-            "rendering_provider_npi": "1982730192",
-            "principal_diagnosis": "E11.9",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "36415",
-                    "billed_amount": 25.00,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                },
-                {
-                    "line_number": 2,
-                    "procedure_code": "99000",
-                    "billed_amount": 30.00,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                },
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",  # Overall claim has paid line
-            "expected_policy_citations": ["PAYER-RP-018, Paragraph 5.1"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": 15.00, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None},
-                {"line_number": 2, "expected_allowable": 0.00, "expected_disposition": "DENIED", "pricing_methodology": "BUNDLED_PACKAGE", "denial_carc": "CO-97"},
-            ],
-        })
+    # Case 16-20: Bundled Specimen Handling Denied (99000 CO-97) + Venipuncture paid ($15.00)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-PROF", 16, 20,
+        claim_type="PROFESSIONAL", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1982730192",
+        principal_diagnosis="E11.9",
+        total_billed_amount=55.00,
+        lines=[
+            {"line_number": 1, "procedure_code": "36415", "billed_amount": 25.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"},
+            {"line_number": 2, "procedure_code": "99000", "billed_amount": 30.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"},
+        ],
+        expected_total_allowable=15.00,
+        expected_policy_citations=["PAYER-RP-018, Paragraph 5.1"],
+        line_expectations=[
+            _line_expectation(1, 15.00),
+            _line_expectation(2, 0.00, expected_disposition="DENIED", pricing_methodology="BUNDLED_PACKAGE", denial_carc="CO-97"),
+        ],
+    ))
 
-    # Case 21-25: Timely Filing Denied (Filing date > 90 days from service date)
-    for i in range(21, 26):
-        billed = 250.00
-        allowed = 0.00
-        claims.append({
-            "claim_id": f"CLM-COMM-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1982730192",
-            "rendering_provider_npi": "1982730192",
-            "principal_diagnosis": "I10",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-06-01",  # 137 days after Jan 15 -> exceeds 90 days
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "99214",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "DENIED",
-            "expected_policy_citations": ["PAYER-RP-003, Paragraph 1.2"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": 0.00, "expected_disposition": "DENIED", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": "CO-29"}
-            ],
-        })
+    # Case 21-25: Timely Filing Denied (137 days after Jan 15 -> exceeds 90 days)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-PROF", 21, 25,
+        claim_type="PROFESSIONAL", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1982730192",
+        principal_diagnosis="I10", filing_date="2026-06-01",
+        total_billed_amount=250.00,
+        lines=[{"line_number": 1, "procedure_code": "99214", "billed_amount": 250.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=0.00,
+        expected_disposition="DENIED",
+        expected_policy_citations=["PAYER-RP-003, Paragraph 1.2"],
+        line_expectations=[_line_expectation(1, 0.00, expected_disposition="DENIED", denial_carc="CO-29")],
+    ))
 
     # --- Commercial Facility (26 to 45) ---
-    # Case 26-35: Inpatient DRG 470 (Joint replacement) base allowable $20,475.00 (10500 * 1.95)
-    for i in range(26, 36):
-        billed = 35000.00
-        allowed = 20475.00
-        claims.append({
-            "claim_id": f"CLM-COMM-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1548291034",
-            "rendering_provider_npi": "1548291034",
-            "facility_type_code": "111",
-            "principal_diagnosis": "M16.11",
-            "secondary_diagnoses": ["I10"],
-            "admission_date": "2026-01-10",
-            "discharge_date": "2026-01-14",
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "0001",
-                    "revenue_code": "0110",
-                    "billed_amount": billed,
-                    "units": 4.0,
-                    "drg_code": "470",
-                    "service_date": "2026-01-10",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 4.2 - Inpatient Case Rates"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "DRG_CASE_RATE", "denial_carc": None}
-            ],
-        })
+    # Case 26-35: Inpatient DRG 470 base allowable $20,475.00 (10500 * 1.95)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-FAC", 26, 35,
+        claim_type="FACILITY", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1548291034",
+        facility_type_code="111", principal_diagnosis="M16.11", secondary_diagnoses=["I10"],
+        admission_date="2026-01-10", discharge_date="2026-01-14",
+        total_billed_amount=35000.00,
+        lines=[{"line_number": 1, "procedure_code": "0001", "revenue_code": "0110", "billed_amount": 35000.00, "units": 4.0, "drg_code": "470", "service_date": "2026-01-10"}],
+        expected_total_allowable=20475.00,
+        expected_policy_citations=["Section 4.2 - Inpatient Case Rates"],
+        line_expectations=[_line_expectation(1, 20475.00, pricing_methodology="DRG_CASE_RATE")],
+    ))
 
-    # Case 36-40: Inpatient DRG 470 High-Cost Outlier (Billed $55,000 > $45,000 threshold)
-    # Base: 20475.00 + Outlier: (55000 - 45000) * 0.80 = 8000.00 -> Total: 28475.00
-    for i in range(36, 41):
-        billed = 55000.00
-        allowed = 28475.00
-        claims.append({
-            "claim_id": f"CLM-COMM-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1548291034",
-            "rendering_provider_npi": "1548291034",
-            "facility_type_code": "111",
-            "principal_diagnosis": "M16.11",
-            "secondary_diagnoses": ["I10", "E11.9"],
-            "admission_date": "2026-01-10",
-            "discharge_date": "2026-01-16",
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "0001",
-                    "revenue_code": "0110",
-                    "billed_amount": billed,
-                    "units": 6.0,
-                    "drg_code": "470",
-                    "service_date": "2026-01-10",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 4.2 - Inpatient Case Rates & Outlier Threshold"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "DRG_CASE_RATE", "denial_carc": None}
-            ],
-        })
+    # Case 36-40: Inpatient DRG 470 High-Cost Outlier ($20,475 + ($55,000 - $45,000) * 0.80 = $28,475.00)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-FAC", 36, 40,
+        claim_type="FACILITY", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1548291034",
+        facility_type_code="111", principal_diagnosis="M16.11", secondary_diagnoses=["I10", "E11.9"],
+        admission_date="2026-01-10", discharge_date="2026-01-16",
+        total_billed_amount=55000.00,
+        lines=[{"line_number": 1, "procedure_code": "0001", "revenue_code": "0110", "billed_amount": 55000.00, "units": 6.0, "drg_code": "470", "service_date": "2026-01-10"}],
+        expected_total_allowable=28475.00,
+        expected_policy_citations=["Section 4.2 - Inpatient Case Rates & Outlier Threshold"],
+        line_expectations=[_line_expectation(1, 28475.00, pricing_methodology="DRG_CASE_RATE")],
+    ))
 
-    # Case 41-45: Outpatient Facility Surgery Percent of Charges (Rev Code 0360 @ 65%)
-    # Billed $8,000 -> Allowed $5,200.00
-    for i in range(41, 46):
-        billed = 8000.00
-        allowed = 5200.00
-        claims.append({
-            "claim_id": f"CLM-COMM-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "COMMERCIAL",
-            "member_id": "MEM-COMM-001",
-            "billing_provider_npi": "1548291034",
-            "rendering_provider_npi": "1548291034",
-            "facility_type_code": "131",
-            "principal_diagnosis": "K29.00",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "45378",
-                    "revenue_code": "0360",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 3.2 - Percent of Billed Charges"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "PERCENT_OF_CHARGES", "denial_carc": None}
-            ],
-        })
+    # Case 41-45: Outpatient Facility Surgery Percent of Charges (Rev Code 0360 @ 65%: $8,000 -> $5,200.00)
+    claims.extend(_build_golden_cohort(
+        "CLM-COMM-FAC", 41, 45,
+        claim_type="FACILITY", line_of_business="COMMERCIAL",
+        member_id="MEM-COMM-001", provider_npi="1548291034",
+        facility_type_code="131", principal_diagnosis="K29.00",
+        total_billed_amount=8000.00,
+        lines=[{"line_number": 1, "procedure_code": "45378", "revenue_code": "0360", "billed_amount": 8000.00, "units": 1.0, "service_date": "2026-01-15"}],
+        expected_total_allowable=5200.00,
+        expected_policy_citations=["Section 3.2 - Percent of Billed Charges"],
+        line_expectations=[_line_expectation(1, 5200.00, pricing_methodology="PERCENT_OF_CHARGES")],
+    ))
 
     # --- Medicare Advantage Professional (46 to 65) ---
     # Case 46-55: Medicare Clean Office Visits (99214 @ $135.00)
-    for i in range(46, 56):
-        billed = 220.00
-        allowed = 135.00
-        claims.append({
-            "claim_id": f"CLM-MED-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "MEDICARE",
-            "member_id": "MEM-MED-042",
-            "billing_provider_npi": "1649201948",
-            "rendering_provider_npi": "1649201948",
-            "principal_diagnosis": "I10",
-            "secondary_diagnoses": ["I25.10"],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "99214",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 2.1 - CMS Fee Schedule Parity"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MED-PROF", 46, 55,
+        claim_type="PROFESSIONAL", line_of_business="MEDICARE",
+        member_id="MEM-MED-042", provider_npi="1649201948",
+        principal_diagnosis="I10", secondary_diagnoses=["I25.10"],
+        total_billed_amount=220.00,
+        lines=[{"line_number": 1, "procedure_code": "99214", "billed_amount": 220.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=135.00,
+        expected_policy_citations=["Section 2.1 - CMS Fee Schedule Parity"],
+        line_expectations=[_line_expectation(1, 135.00)],
+    ))
 
     # Case 56-60: Medicare Diagnostic ECG with Medical Necessity indication (93000 @ $45.00)
-    for i in range(56, 61):
-        billed = 90.00
-        allowed = 45.00
-        claims.append({
-            "claim_id": f"CLM-MED-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "MEDICARE",
-            "member_id": "MEM-MED-042",
-            "billing_provider_npi": "1649201948",
-            "rendering_provider_npi": "1649201948",
-            "principal_diagnosis": "I25.10",  # Matches CMS-NCD-220.4
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "93000",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["CMS-NCD-220.4, Paragraph 3.1(a)"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MED-PROF", 56, 60,
+        claim_type="PROFESSIONAL", line_of_business="MEDICARE",
+        member_id="MEM-MED-042", provider_npi="1649201948",
+        principal_diagnosis="I25.10",
+        total_billed_amount=90.00,
+        lines=[{"line_number": 1, "procedure_code": "93000", "billed_amount": 90.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=45.00,
+        expected_policy_citations=["CMS-NCD-220.4, Paragraph 3.1(a)"],
+        line_expectations=[_line_expectation(1, 45.00)],
+    ))
 
     # Case 61-65: Medicare Diagnostic ECG without qualifying diagnosis -> Medical necessity denial (CO-16)
-    for i in range(61, 66):
-        billed = 90.00
-        allowed = 0.00
-        claims.append({
-            "claim_id": f"CLM-MED-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "MEDICARE",
-            "member_id": "MEM-MED-042",
-            "billing_provider_npi": "1649201948",
-            "rendering_provider_npi": "1649201948",
-            "principal_diagnosis": "M54.5",  # Low back pain, non-cardiac -> Fails CMS-NCD-220.4
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "93000",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "DENIED",
-            "expected_policy_citations": ["CMS-NCD-220.4, Paragraph 3.1(a)"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": 0.00, "expected_disposition": "DENIED", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": "CO-16"}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MED-PROF", 61, 65,
+        claim_type="PROFESSIONAL", line_of_business="MEDICARE",
+        member_id="MEM-MED-042", provider_npi="1649201948",
+        principal_diagnosis="M54.5",
+        total_billed_amount=90.00,
+        lines=[{"line_number": 1, "procedure_code": "93000", "billed_amount": 90.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=0.00,
+        expected_disposition="DENIED",
+        expected_policy_citations=["CMS-NCD-220.4, Paragraph 3.1(a)"],
+        line_expectations=[_line_expectation(1, 0.00, expected_disposition="DENIED", denial_carc="CO-16")],
+    ))
 
     # --- Medicare Advantage Facility (66 to 80) ---
     # Case 66-75: Inpatient DRG 470 Medicare Base: 7200 * 1.95 = $14,040.00
-    for i in range(66, 76):
-        billed = 28000.00
-        allowed = 14040.00
-        claims.append({
-            "claim_id": f"CLM-MED-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "MEDICARE",
-            "member_id": "MEM-MED-042",
-            "billing_provider_npi": "1649201948",
-            "rendering_provider_npi": "1649201948",
-            "facility_type_code": "111",
-            "principal_diagnosis": "M16.11",
-            "secondary_diagnoses": ["I10"],
-            "admission_date": "2026-01-12",
-            "discharge_date": "2026-01-15",
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "0001",
-                    "revenue_code": "0110",
-                    "billed_amount": billed,
-                    "units": 3.0,
-                    "drg_code": "470",
-                    "service_date": "2026-01-12",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 3.5 - CMS IPPS DRG Methodology"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "DRG_CASE_RATE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MED-FAC", 66, 75,
+        claim_type="FACILITY", line_of_business="MEDICARE",
+        member_id="MEM-MED-042", provider_npi="1649201948",
+        facility_type_code="111", principal_diagnosis="M16.11", secondary_diagnoses=["I10"],
+        admission_date="2026-01-12", discharge_date="2026-01-15",
+        total_billed_amount=28000.00,
+        lines=[{"line_number": 1, "procedure_code": "0001", "revenue_code": "0110", "billed_amount": 28000.00, "units": 3.0, "drg_code": "470", "service_date": "2026-01-12"}],
+        expected_total_allowable=14040.00,
+        expected_policy_citations=["Section 3.5 - CMS IPPS DRG Methodology"],
+        line_expectations=[_line_expectation(1, 14040.00, pricing_methodology="DRG_CASE_RATE")],
+    ))
 
     # Case 76-80: Inpatient High-Dollar Suspended Claim (> $100,000 threshold for manual audit)
-    for i in range(76, 81):
-        billed = 115000.00
-        allowed = 0.00
-        claims.append({
-            "claim_id": f"CLM-MED-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "MEDICARE",
-            "member_id": "MEM-MED-042",
-            "billing_provider_npi": "1649201948",
-            "rendering_provider_npi": "1649201948",
-            "facility_type_code": "111",
-            "principal_diagnosis": "I21.09",
-            "secondary_diagnoses": ["I50.9", "N17.9"],
-            "admission_date": "2026-01-02",
-            "discharge_date": "2026-01-20",
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "0001",
-                    "revenue_code": "0200",
-                    "billed_amount": billed,
-                    "units": 18.0,
-                    "drg_code": "871",
-                    "service_date": "2026-01-02",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "SUSPENDED",
-            "expected_policy_citations": ["High Dollar Clinical Review Policy (> $100,000 threshold)"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": 0.00, "expected_disposition": "SUSPENDED", "pricing_methodology": "DRG_CASE_RATE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MED-FAC", 76, 80,
+        claim_type="FACILITY", line_of_business="MEDICARE",
+        member_id="MEM-MED-042", provider_npi="1649201948",
+        facility_type_code="111", principal_diagnosis="I21.09", secondary_diagnoses=["I50.9", "N17.9"],
+        admission_date="2026-01-02", discharge_date="2026-01-20",
+        total_billed_amount=115000.00,
+        lines=[{"line_number": 1, "procedure_code": "0001", "revenue_code": "0200", "billed_amount": 115000.00, "units": 18.0, "drg_code": "871", "service_date": "2026-01-02"}],
+        expected_total_allowable=0.00,
+        expected_disposition="SUSPENDED",
+        expected_policy_citations=["High Dollar Clinical Review Policy (> $100,000 threshold)"],
+        line_expectations=[_line_expectation(1, 0.00, expected_disposition="SUSPENDED", pricing_methodology="DRG_CASE_RATE")],
+    ))
 
     # --- Medicaid Managed Care Professional (81 to 90) ---
     # Case 81-90: Medicaid Office Visits (99214 @ $105.00)
-    for i in range(81, 91):
-        billed = 160.00
-        allowed = 105.00
-        claims.append({
-            "claim_id": f"CLM-MCD-PROF-{i:03d}",
-            "claim_type": "PROFESSIONAL",
-            "line_of_business": "MEDICAID",
-            "member_id": "MEM-MCD-089",
-            "billing_provider_npi": "1382910492",
-            "rendering_provider_npi": "1382910492",
-            "principal_diagnosis": "J45.909",
-            "secondary_diagnoses": [],
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "99214",
-                    "billed_amount": billed,
-                    "units": 1.0,
-                    "modifiers": [],
-                    "service_date": "2026-01-15",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 1.4 - State Medicaid Fee Base"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "FEE_SCHEDULE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MCD-PROF", 81, 90,
+        claim_type="PROFESSIONAL", line_of_business="MEDICAID",
+        member_id="MEM-MCD-089", provider_npi="1382910492",
+        principal_diagnosis="J45.909",
+        total_billed_amount=160.00,
+        lines=[{"line_number": 1, "procedure_code": "99214", "billed_amount": 160.00, "units": 1.0, "modifiers": [], "service_date": "2026-01-15"}],
+        expected_total_allowable=105.00,
+        expected_policy_citations=["Section 1.4 - State Medicaid Fee Base"],
+        line_expectations=[_line_expectation(1, 105.00)],
+    ))
 
     # --- Medicaid Managed Care Facility (91 to 100) ---
     # Case 91-100: Inpatient DRG 470 Medicaid Base: 6100 * 1.95 = $11,895.00
-    for i in range(91, 101):
-        billed = 22000.00
-        allowed = 11895.00
-        claims.append({
-            "claim_id": f"CLM-MCD-FAC-{i:03d}",
-            "claim_type": "FACILITY",
-            "line_of_business": "MEDICAID",
-            "member_id": "MEM-MCD-089",
-            "billing_provider_npi": "1382910492",
-            "rendering_provider_npi": "1382910492",
-            "facility_type_code": "111",
-            "principal_diagnosis": "M16.11",
-            "secondary_diagnoses": [],
-            "admission_date": "2026-01-10",
-            "discharge_date": "2026-01-13",
-            "filing_date": "2026-02-01",
-            "total_billed_amount": billed,
-            "lines": [
-                {
-                    "line_number": 1,
-                    "procedure_code": "0001",
-                    "revenue_code": "0110",
-                    "billed_amount": billed,
-                    "units": 3.0,
-                    "drg_code": "470",
-                    "service_date": "2026-01-10",
-                }
-            ],
-            "expected_total_allowable": allowed,
-            "expected_disposition": "PAID",
-            "expected_policy_citations": ["Section 1.4 - State Medicaid Fee Base & DRG Rates"],
-            "line_expectations": [
-                {"line_number": 1, "expected_allowable": allowed, "expected_disposition": "PAID", "pricing_methodology": "DRG_CASE_RATE", "denial_carc": None}
-            ],
-        })
+    claims.extend(_build_golden_cohort(
+        "CLM-MCD-FAC", 91, 100,
+        claim_type="FACILITY", line_of_business="MEDICAID",
+        member_id="MEM-MCD-089", provider_npi="1382910492",
+        facility_type_code="111", principal_diagnosis="M16.11",
+        admission_date="2026-01-10", discharge_date="2026-01-13",
+        total_billed_amount=22000.00,
+        lines=[{"line_number": 1, "procedure_code": "0001", "revenue_code": "0110", "billed_amount": 22000.00, "units": 3.0, "drg_code": "470", "service_date": "2026-01-10"}],
+        expected_total_allowable=11895.00,
+        expected_policy_citations=["Section 1.4 - State Medicaid Fee Base & DRG Rates"],
+        line_expectations=[_line_expectation(1, 11895.00, pricing_methodology="DRG_CASE_RATE")],
+    ))
 
     breakdown_counts = Counter(
         f"{c['line_of_business'].lower()}_{c['claim_type'].lower()}" for c in claims
@@ -1254,18 +936,14 @@ def create_golden_dataset():
         },
     }
 
-    with open(os.path.join(golden_dir, "golden_dataset_manifest.json"), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
+    _write_json(golden_dir / "golden_dataset_manifest.json", manifest)
 
     prof_claims = [c for c in claims if c["claim_type"] == "PROFESSIONAL"]
     fac_claims = [c for c in claims if c["claim_type"] == "FACILITY"]
 
-    with open(os.path.join(golden_dir, "golden_claims_professional.json"), "w", encoding="utf-8") as f:
-        json.dump(prof_claims, f, indent=2)
-    with open(os.path.join(golden_dir, "golden_claims_facility.json"), "w", encoding="utf-8") as f:
-        json.dump(fac_claims, f, indent=2)
-    with open(os.path.join(golden_dir, "golden_claims_all.json"), "w", encoding="utf-8") as f:
-        json.dump(claims, f, indent=2)
+    _write_json(golden_dir / "golden_claims_professional.json", prof_claims)
+    _write_json(golden_dir / "golden_claims_facility.json", fac_claims)
+    _write_json(golden_dir / "golden_claims_all.json", claims)
 
     print(f"Golden dataset created: {len(claims)} claims generated.")
 

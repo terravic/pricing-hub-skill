@@ -4,13 +4,68 @@ from datetime import date
 from functools import lru_cache
 import math
 from pathlib import Path
-from typing import Any, Dict, IO, Optional, TypeVar
+from typing import Any, Dict, IO, Optional, Tuple, TypeVar, overload
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = REPO_ROOT / "configs" / "pricing_hub_config.yaml"
+X12_EXTENSIONS: Tuple[str, ...] = (".x12", ".edi")
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _T = TypeVar("_T", int, float)
+
+
+def is_finite_number(value: Any) -> bool:
+    """Returns True if value is a finite int or float (rejecting bool, NaN, Inf, and oversized ints)."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+@overload
+def coerce_finite_number(
+    value: Any,
+    label: str,
+    *,
+    non_negative: bool = False,
+) -> float: ...
+
+
+@overload
+def coerce_finite_number(
+    value: Any,
+    label: str,
+    *,
+    cast: type[_T],
+    non_negative: bool = False,
+) -> _T: ...
+
+
+def coerce_finite_number(
+    value: Any,
+    label: str,
+    *,
+    cast: type[int] | type[float] = float,
+    non_negative: bool = False,
+) -> int | float:
+    """Coerces value to a finite numeric type, failing closed on bool, non-numeric, NaN, Inf, and oversized ints."""
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be a finite number, got bool {value!r}.")
+    if cast is int and isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise ValueError(f"{label} must be a finite integer, got {value!r}.")
+    try:
+        num = cast(value)
+        is_finite = math.isfinite(num)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{label} must be a finite number, got {value!r}.") from exc
+    if not is_finite:
+        raise ValueError(f"{label} must be finite, got {value!r}.")
+    if non_negative and num < 0:
+        raise ValueError(f"{label} must be finite and non-negative, got {value!r}.")
+    return num
 
 
 def load_yaml(stream: IO[str] | str) -> Any:
@@ -65,15 +120,7 @@ def _get_config_section(section: str, config_path: Optional[str] = None) -> Dict
 def get_sla_threshold(key: str, default: _T, override: Optional[_T] = None) -> _T:
     """Resolves a typed SLA threshold from override or pricing_hub_config.yaml."""
     raw: Any = override if override is not None else _get_config_section("sla_thresholds").get(key, default)
-    if isinstance(raw, bool):
-        raise ValueError(f"SLA threshold '{key}' must be numeric, got bool {raw!r}.")
-    try:
-        val = type(default)(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"SLA threshold '{key}' must be numeric, got {raw!r}.") from exc
-    if not math.isfinite(val) or val < 0:
-        raise ValueError(f"SLA threshold '{key}' must be finite and non-negative, got {raw!r}.")
-    return val
+    return coerce_finite_number(raw, f"SLA threshold '{key}'", cast=type(default), non_negative=True)
 
 
 def resolve_data_path(key: str, filename: Optional[str] = None, config_path: Optional[str] = None) -> str:

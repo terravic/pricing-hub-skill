@@ -28,6 +28,15 @@ class AlertSeverity(str, Enum):
     CRITICAL = "CRITICAL"
 
 
+class AlertType(str, Enum):
+    STALLED_LOAD_DETECTED = "STALLED_LOAD_DETECTED"
+    SLA_BREACH_WARNING = "SLA_BREACH_WARNING"
+    BATCH_VALIDATION_FAILURE = "BATCH_VALIDATION_FAILURE"
+
+    def __str__(self) -> str:
+        return self.value
+
+
 @dataclass(slots=True)
 class PricingLoadRecord:
     load_id: str
@@ -64,7 +73,7 @@ class PricingHubAlert:
     alert_id: str
     timestamp: str
     severity: AlertSeverity
-    alert_type: str
+    alert_type: AlertType | str
     message: str
     load_id: Optional[str] = None
     claim_id: Optional[str] = None

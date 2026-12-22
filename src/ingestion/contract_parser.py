@@ -1,12 +1,16 @@
 """Contract and Rate Card Ingestion Parser."""
 
 from datetime import date
-import math
 from pathlib import Path
 import re
 from typing import Dict, List, Any, Tuple, Optional
-from src.config import parse_iso_date
-from src.ingestion._io import STRUCTURED_EXTENSIONS, extract_pdf_text, load_structured_file
+from src.config import is_finite_number, parse_iso_date
+from src.ingestion._io import (
+    STRUCTURED_EXTENSIONS,
+    extract_pdf_text,
+    list_directory_files,
+    load_structured_file,
+)
 from src.models.contract_models import ContractRateCard, DRGRule, PercentOfChargesRule, MPPRRule
 from src.models.claim_models import LineOfBusiness
 
@@ -22,10 +26,6 @@ _DATE_RANGE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\s+(?:to|through)\s+(\d{4}-\d{2
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 _NPI_RE = re.compile(r"\b\d{10}\b")
 _FEE_LINE_RE = re.compile(r"\b(\d{5}(?:-(?:26|TC))?)\b[^\n$]*\$([\d,]+\.\d{2})")
-
-
-def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _try_parse_iso_date(value: Any) -> Optional[date]:
@@ -48,7 +48,7 @@ def _parse_rate_map(
         errors.append(f"Field '{field_name}' must be a mapping")
         return rates
     for code, rate in raw.items():
-        if not _is_number(rate):
+        if not is_finite_number(rate):
             msg = (
                 f"Non-numeric rate encountered for {code_label} {code}: {rate}"
                 if split_invalid_messages
@@ -78,20 +78,20 @@ def _parse_drg_rules(raw: Any, errors: List[str]) -> Dict[str, DRGRule]:
             continue
         base_rate = drg_data.get("base_rate", 0)
         rel_weight = drg_data.get("relative_weight", 0)
-        if not _is_number(base_rate) or base_rate <= 0:
+        if not is_finite_number(base_rate) or base_rate <= 0:
             errors.append(f"Invalid DRG base rate for {code}: {base_rate}")
             continue
-        if not _is_number(rel_weight) or rel_weight <= 0:
+        if not is_finite_number(rel_weight) or rel_weight <= 0:
             errors.append(f"Invalid DRG relative weight for {code}: {rel_weight}")
             continue
         if "outlier_threshold" in drg_data:
             threshold = drg_data["outlier_threshold"]
-            if not _is_number(threshold) or threshold < 0:
+            if not is_finite_number(threshold) or threshold < 0:
                 errors.append(f"Invalid DRG outlier_threshold for {code}: {threshold}")
                 continue
         if "outlier_marginal_rate" in drg_data:
             marginal = drg_data["outlier_marginal_rate"]
-            if not _is_number(marginal) or marginal < 0 or marginal > 1.0:
+            if not is_finite_number(marginal) or marginal < 0 or marginal > 1.0:
                 errors.append(f"Invalid DRG outlier_marginal_rate for {code}: {marginal}")
                 continue
         try:
@@ -111,7 +111,7 @@ def _parse_poc_rules(raw: Any, errors: List[str]) -> List[PercentOfChargesRule]:
             errors.append(f"percent_of_charges_rules[{idx}] must be an object")
             continue
         pct = rule_data.get("percent_allowable")
-        if not _is_number(pct) or pct <= 0 or pct > 1.0:
+        if not is_finite_number(pct) or pct <= 0 or pct > 1.0:
             errors.append(f"Invalid percent_allowable at index {idx}: {pct}")
             continue
         prefix = rule_data.get("revenue_code_prefix")
@@ -138,7 +138,7 @@ def _parse_mppr_rule(raw: Any, errors: List[str]) -> MPPRRule:
         return MPPRRule()
     for attr in ("primary_percentage", "secondary_percentage", "tertiary_percentage"):
         val = getattr(mppr_rule, attr)
-        if not _is_number(val) or val < 0 or val > 1.0:
+        if not is_finite_number(val) or val < 0 or val > 1.0:
             errors.append(f"Invalid mppr_rule.{attr}: {val}")
     return mppr_rule
 
@@ -167,8 +167,6 @@ class ContractParser:
         """Parses a contract file (JSON, YAML, or PDF) and validates schema, rates, and dates."""
         path = Path(file_path)
         if path.suffix.lower() == ".pdf":
-            if not path.exists():
-                return None, [f"Contract file not found: {file_path}"]
             return self.parse_pdf_contract(file_path)
 
         try:
@@ -325,6 +323,8 @@ class ContractParser:
         # Open PdfReader upfront so unreadable/corrupt PDFs fail closed even with a companion JSON.
         try:
             reader = pypdf.PdfReader(str(path))
+        except FileNotFoundError:
+            return None, [f"Contract file not found: {file_path}"]
         except Exception as e:
             return None, [f"Failed to read PDF file: {str(e)}"]
 
@@ -387,16 +387,13 @@ class ContractParser:
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all contract files in a directory."""
         results: Dict[str, Any] = {"loaded": 0, "failed": 0, "contracts": [], "errors": {}}
-        if not isinstance(dir_path, str) or not dir_path.strip():
-            results["errors"]["dir"] = [f"Directory does not exist: {dir_path!r}"]
-            return results
-        directory = Path(dir_path)
-        if not directory.is_dir():
-            results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
+        entries, dir_error = list_directory_files(dir_path)
+        if dir_error is not None:
+            results["errors"]["dir"] = [dir_error]
             return results
 
-        for entry in sorted(directory.iterdir(), key=lambda p: p.name):
-            if not entry.is_file() or entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
+        for entry in entries:
+            if entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
                 continue
             contract, errs = self.parse_file(str(entry))
             if contract:

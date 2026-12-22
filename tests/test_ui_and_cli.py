@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 import pytest
 
-from src.config import get_sla_threshold, load_config
+from src.config import coerce_finite_number, get_sla_threshold, is_finite_number, load_config
 from src.ui.dashboard_generator import generate_dashboard, DASHBOARD_PATH
 
 _NODE_DASHBOARD_ENV_JS = r"""
@@ -430,10 +430,33 @@ def test_pricing_hub_config_yaml_loaded_and_fails_closed(tmp_path: Path):
     bom_cfg.write_text("sla_thresholds:\n  stalled_sla_limit_seconds: 18000\n", encoding="utf-8")
     assert load_config(str(bom_cfg))["sla_thresholds"]["stalled_sla_limit_seconds"] == 18000
 
-    # Non-finite, negative, or bool SLA overrides fail closed
-    for bad_override in (float("nan"), float("inf"), -0.01, True):
+    # Non-finite, negative, oversized-int, or bool SLA overrides fail closed (float & int defaults)
+    assert is_finite_number(42) is True
+    assert is_finite_number(3.14) is True
+    assert is_finite_number(10**400) is False
+    assert is_finite_number(-10**400) is False
+    assert is_finite_number(True) is False
+    assert get_sla_threshold("stalled_sla_limit_seconds", 14400, 3600) == 3600
+
+    for bad_override in (float("nan"), float("inf"), -0.01, True, 10**400):
         with pytest.raises(ValueError):
             get_sla_threshold("allowable_tolerance_dollars", 0.01, bad_override)
+
+    for bad_int_override in (float("nan"), float("inf"), -1, -0.5, 0.9, 3600.9, -1.0, True, 10**400, -(10**400)):
+        with pytest.raises(ValueError):
+            get_sla_threshold("stalled_sla_limit_seconds", 14400, bad_int_override)
+
+    # Integral float coerces cleanly to int; fractional floats fail closed
+    assert get_sla_threshold("stalled_sla_limit_seconds", 14400, 3600.0) == 3600
+    assert type(get_sla_threshold("stalled_sla_limit_seconds", 14400, 3600.0)) is int
+    with pytest.raises(ValueError):
+        coerce_finite_number(-0.5, "frac_int", cast=int)
+    with pytest.raises(ValueError):
+        coerce_finite_number(0.9, "frac_int", cast=int)
+    with pytest.raises(ValueError):
+        coerce_finite_number(10**400, "big_int", cast=int)
+    with pytest.raises(ValueError):
+        coerce_finite_number(10**400, "big_float")
 
 
 def test_dashboard_theme_selector_icon_only_and_modes(repo_root: Path):

@@ -12,33 +12,6 @@ from src.models.pricing_models import (
 CLAIM_LEVEL_LINE_NUMBER = 0
 
 
-def _build_discrepancy(
-    *,
-    claim_id: str,
-    line_number: int,
-    discrepancy_type: DiscrepancyType,
-    expected_allowable: float,
-    calculated_allowable: float,
-    variance_amount: float,
-    variance_percentage: float,
-    expected_disp: str,
-    calculated_disp: str,
-    root_cause: str,
-) -> ClaimDiscrepancy:
-    return ClaimDiscrepancy(
-        claim_id=claim_id,
-        line_number=line_number,
-        discrepancy_type=discrepancy_type,
-        expected_allowable=expected_allowable,
-        calculated_allowable=calculated_allowable,
-        variance_amount=variance_amount,
-        variance_percentage=variance_percentage,
-        expected_disposition=expected_disp,
-        calculated_disposition=calculated_disp,
-        root_cause=root_cause,
-    )
-
-
 class DiscrepancyDetector:
     """Compares calculated pricing results against expected ground-truth outcomes to detect variances."""
 
@@ -100,7 +73,7 @@ class DiscrepancyDetector:
                 f"{allowable_reason_prefix}: Expected ${expected_allowable:,.2f} vs "
                 f"Calculated ${calculated_allowable:,.2f}{delta_suffix}"
             )
-            found.append(_build_discrepancy(
+            found.append(ClaimDiscrepancy(
                 claim_id=claim_id,
                 line_number=line_number,
                 discrepancy_type=DiscrepancyType.ALLOWABLE_MISMATCH,
@@ -108,13 +81,13 @@ class DiscrepancyDetector:
                 calculated_allowable=calculated_allowable,
                 variance_amount=diff,
                 variance_percentage=pct,
-                expected_disp=expected_disp,
-                calculated_disp=calculated_disp,
+                expected_disposition=expected_disp,
+                calculated_disposition=calculated_disp,
                 root_cause=reason,
             ))
 
         if calculated_disp != expected_disp:
-            found.append(_build_discrepancy(
+            found.append(ClaimDiscrepancy(
                 claim_id=claim_id,
                 line_number=line_number,
                 discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
@@ -122,8 +95,8 @@ class DiscrepancyDetector:
                 calculated_allowable=calculated_allowable,
                 variance_amount=diff,
                 variance_percentage=0.0,
-                expected_disp=expected_disp,
-                calculated_disp=calculated_disp,
+                expected_disposition=expected_disp,
+                calculated_disposition=calculated_disp,
                 root_cause=f"{scope_label} disposition mismatch: Expected {expected_disp} but got {calculated_disp}",
             ))
         return found

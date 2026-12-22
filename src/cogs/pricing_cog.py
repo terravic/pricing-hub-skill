@@ -1,7 +1,7 @@
 """Pricing Engine Cog & Handshake Simulator."""
 
-import math
 from typing import Dict, Any, Optional, Tuple
+from src.config import coerce_finite_number
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
 from src.pricing_engine.pricing_router import PricingRouter
@@ -66,15 +66,7 @@ def _build_single_line_claim(
 def _finite_non_negative(value: Any, field_name: str) -> float:
     if value is None:
         return 0.0
-    if isinstance(value, bool):
-        raise ValueError(f"Benefit field '{field_name}' must be numeric, got bool {value!r}.")
-    try:
-        num = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Benefit field '{field_name}' must be numeric, got {value!r}.") from exc
-    if not math.isfinite(num):
-        raise ValueError(f"Benefit field '{field_name}' must be finite, got {value!r}.")
-    return max(0.0, num)
+    return max(0.0, coerce_finite_number(value, f"Benefit field '{field_name}'"))
 
 
 def _calculate_cost_share(

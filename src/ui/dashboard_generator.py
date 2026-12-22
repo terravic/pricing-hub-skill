@@ -10,12 +10,11 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import Optional, Dict, Any, Tuple
-from src.config import REPO_ROOT
+from typing import Optional, Dict, Any, List, Tuple
+from src.config import REPO_ROOT, X12_EXTENSIONS
 
 DASHBOARD_PATH = str(REPO_ROOT / "src" / "ui" / "dashboard.html")
 
-_X12_EXTENSIONS = (".x12", ".edi")
 _DOC_EXTENSIONS = (".pdf", ".json", ".yaml", ".yml")
 _VERIFICATION_KEYWORDS = ("claim", "x12", "edi", "verification", "parity", "audit")
 _TASK_ROUTES: Tuple[Tuple[Tuple[str, ...], str, str, str], ...] = (
@@ -75,13 +74,15 @@ def _load_dashboard_template() -> str:
 
 def _infer_route(
     file_base: str,
-    file_lower: str,
     claims_file: Optional[str],
-    task_lower: str,
+    task_type: str,
 ) -> Tuple[str, str, str]:
+    """Resolves (target_tab, task_title, badge_text); verification keywords precede generic document routing."""
+    file_lower = file_base.lower()
+    task_lower = (task_type or "general").lower()
     is_verification_task = any(k in task_lower for k in _VERIFICATION_KEYWORDS)
 
-    if file_lower.endswith(_X12_EXTENSIONS):
+    if file_lower.endswith(X12_EXTENSIONS):
         return "tab-verification", f"Task: Claim .X12 Ingestion • Target: {file_base}", "EDI Evaluated"
     if "golden" in file_lower:
         return "tab-verification", f"Task: Batch Parity Verification • Target: {file_base}", "Parity Verified"
@@ -97,20 +98,6 @@ def _infer_route(
         if any(k in task_lower for k in keywords):
             return tab, title, badge
     return "tab-ingestion", "Task: Pricing Hub Process Inspector", "Analysis Ready"
-
-
-def _resolve_dashboard_context(
-    file_base: str,
-    file_lower: str,
-    claims_file: Optional[str],
-    task_type: str,
-    query_title: Optional[str],
-) -> Tuple[str, str, str]:
-    """Resolves (target_tab, task_title, badge_text), honoring task_type before generic .json."""
-    tab, title, badge = _infer_route(file_base, file_lower, claims_file, (task_type or "general").lower())
-    if query_title:
-        return tab, query_title, "Inquiry Analyzed"
-    return tab, title, badge
 
 
 def _select_x12_sample(content: str, file_lower: str) -> str:
@@ -163,7 +150,12 @@ def _build_summary_text(
     custom_notes: Optional[str],
 ) -> str:
     """Formats an optional plain-text summary from execution results and notes."""
-    parts = [p for p in (_format_results_summary(results), str(custom_notes).strip() if custom_notes else "") if p]
+    parts: List[str] = []
+    results_summary = _format_results_summary(results)
+    if results_summary:
+        parts.append(results_summary)
+    if custom_notes and (notes_text := str(custom_notes).strip()):
+        parts.append(notes_text)
     return " | ".join(parts)
 
 
@@ -189,9 +181,9 @@ def generate_dashboard(
     file_base = Path(raw_file).name if raw_file else ""
     file_lower = file_base.lower()
 
-    target_tab, task_title, badge_text = _resolve_dashboard_context(
-        file_base, file_lower, claims_file, task_type, query_title
-    )
+    target_tab, task_title, badge_text = _infer_route(file_base, claims_file, task_type)
+    if query_title:
+        task_title, badge_text = query_title, "Inquiry Analyzed"
     summary_text = _build_summary_text(results, custom_notes)
 
     content = content.replace('<button class="tab-btn active"', '<button class="tab-btn"', 1)
@@ -228,7 +220,7 @@ def generate_dashboard(
         count=1,
     )
 
-    if file_lower.endswith(_X12_EXTENSIONS):
+    if file_lower.endswith(X12_EXTENSIONS):
         content = _select_x12_sample(content, file_lower)
 
     if output_path is not None:

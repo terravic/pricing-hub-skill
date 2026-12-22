@@ -1,11 +1,10 @@
 """Batch Claim Validation Runner for Parity and Concordance Measurement."""
 
 from dataclasses import dataclass
-import json
-import os
+from pathlib import Path
 import time
 from typing import Dict, Iterator, List, Any, Optional, Tuple
-from src.config import resolve_data_path
+from src.config import X12_EXTENSIONS, resolve_data_path
 from src.ingestion.contract_parser import ContractParser
 from src.ingestion.policy_parser import PolicyParser
 from src.ingestion.x12_claim_loader import X12ClaimLoader
@@ -63,6 +62,16 @@ def _scope_rejection_discrepancy(claim_id: str, reason: Optional[str]) -> ClaimD
     )
 
 
+def _parse_error_discrepancy(claim_id: str, root_cause: str) -> ClaimDiscrepancy:
+    return _make_error_discrepancy(
+        claim_id=claim_id,
+        discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
+        expected_disposition=_DISP_VALID_CLAIM,
+        calculated_disposition=_DISP_PARSE_ERROR,
+        root_cause=root_cause,
+    )
+
+
 def _compute_concordance_rate(
     ground_truth_checked: int,
     passed: int,
@@ -108,52 +117,25 @@ class ValidationRunner:
         load_errors: List[str],
     ) -> Iterator[_ClaimInput]:
         """Streams parsed claim inputs without materializing raw X12 batches into RAM."""
-        if claims_file_path.lower().endswith((".x12", ".edi")):
-            try:
-                for claim, reason in self.claim_loader.iter_raw_x12_claims(claims_file_path):
-                    if reason is not None:
-                        yield _ClaimInput(error_discrepancy=_scope_rejection_discrepancy(claim.claim_id, reason))
-                    else:
-                        yield _ClaimInput(claim=claim)
-            except Exception as exc:
-                load_errors.append(f"Failed to parse raw X12 file: {exc}")
-            return
-
-        with open(claims_file_path, "r", encoding="utf-8-sig") as f:
-            raw_claims = json.load(f)
-        if isinstance(raw_claims, dict):
-            raw_claims = [raw_claims]
-        elif not isinstance(raw_claims, list):
-            raise ValueError(f"Claims JSON must be an object or array, got {type(raw_claims).__name__}")
-
-        for idx, raw in enumerate(raw_claims):
-            if not isinstance(raw, dict):
-                yield _ClaimInput(error_discrepancy=_make_error_discrepancy(
-                    claim_id=f"INDEX-{idx}",
-                    discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
-                    expected_disposition=_DISP_VALID_CLAIM,
-                    calculated_disposition=_DISP_PARSE_ERROR,
-                    root_cause=f"Claim item at index {idx} must be a JSON object, got {type(raw).__name__}",
-                ))
-                continue
-            try:
-                claim, err = self.claim_loader.load_claim_from_dict(raw)
-            except (KeyError, TypeError, ValueError) as exc:
-                claim_id = str(raw.get("claim_id") or f"INDEX-{idx}")
-                yield _ClaimInput(error_discrepancy=_make_error_discrepancy(
-                    claim_id=claim_id,
-                    discrepancy_type=DiscrepancyType.DISPOSITION_MISMATCH,
-                    expected_disposition=_DISP_VALID_CLAIM,
-                    calculated_disposition=_DISP_PARSE_ERROR,
-                    root_cause=f"Failed to parse claim {claim_id}: {exc}",
-                ))
-                continue
-            if not claim:
-                yield _ClaimInput(
-                    error_discrepancy=_scope_rejection_discrepancy(raw.get("claim_id", "UNKNOWN"), err)
-                )
-                continue
-            yield _ClaimInput(claim=claim, ground_truth=raw)
+        is_x12 = Path(claims_file_path).suffix.lower() in X12_EXTENSIONS
+        try:
+            for rec in self.claim_loader.iter_claims_file(claims_file_path):
+                if rec.parse_error is not None:
+                    yield _ClaimInput(
+                        error_discrepancy=_parse_error_discrepancy(rec.claim_id, rec.parse_error)
+                    )
+                elif rec.rejection_reason is not None:
+                    yield _ClaimInput(
+                        error_discrepancy=_scope_rejection_discrepancy(rec.claim_id, rec.rejection_reason)
+                    )
+                else:
+                    yield _ClaimInput(claim=rec.claim, ground_truth=rec.raw_dict)
+        except OSError:
+            raise
+        except Exception as exc:
+            if not is_x12:
+                raise
+            load_errors.append(f"Failed to parse raw X12 file: {exc}")
 
     def _make_uncontracted_discrepancy(
         self,
@@ -189,9 +171,6 @@ class ValidationRunner:
         load_errors: List[str] = []
         total_billed = 0.0
         total_allowable = 0.0
-
-        if not os.path.exists(claims_file_path):
-            raise FileNotFoundError(f"Claims file not found: {claims_file_path}")
 
         policy_index = self.router.mod_eval.compile_policies(self.policy_parser.policies.values())
 

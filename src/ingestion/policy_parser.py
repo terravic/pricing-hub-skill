@@ -3,7 +3,12 @@
 from pathlib import Path
 import re
 from typing import Dict, List, Any, Tuple, Optional
-from src.ingestion._io import STRUCTURED_EXTENSIONS, load_structured_file, read_pdf_text
+from src.ingestion._io import (
+    STRUCTURED_EXTENSIONS,
+    list_directory_files,
+    load_structured_file,
+    read_pdf_text,
+)
 from src.models.policy_models import PolicyRule, PolicyType, RuleAction
 
 _REQUIRED_POLICY_FIELDS = (
@@ -139,9 +144,9 @@ class PolicyParser:
         return None
 
     def _find_companion_policy(self, path: Path, full_text: str) -> Optional[Dict[str, Any]]:
-        parent_dir = path.resolve().parent
+        entries, _ = list_directory_files(path.resolve().parent)
         pdf_stem = path.stem.upper()
-        for entry in sorted(parent_dir.iterdir(), key=lambda p: p.name):
+        for entry in entries:
             if entry.suffix.lower() not in STRUCTURED_EXTENSIONS:
                 continue
             try:
@@ -200,6 +205,8 @@ class PolicyParser:
         path = Path(file_path)
         try:
             full_text = read_pdf_text(path)
+        except FileNotFoundError:
+            return [], [f"Policy file not found: {file_path}"]
         except Exception as e:
             return [], [f"Failed to read policy PDF: {str(e)}"]
 
@@ -217,8 +224,6 @@ class PolicyParser:
         """Parses a policy document JSON, YAML, or PDF file."""
         path = Path(file_path)
         if path.suffix.lower() == ".pdf":
-            if not path.exists():
-                return [], [f"Policy file not found: {file_path}"]
             return self.parse_pdf_policy(file_path)
 
         try:
@@ -233,15 +238,11 @@ class PolicyParser:
     def load_directory(self, dir_path: str) -> Dict[str, Any]:
         """Loads and indexes all policy files in a directory."""
         results: Dict[str, Any] = {"loaded_rules": 0, "failed_files": 0, "errors": {}}
-        if not isinstance(dir_path, str) or not dir_path.strip():
-            results["errors"]["dir"] = [f"Directory does not exist: {dir_path!r}"]
-            return results
-        directory = Path(dir_path)
-        if not directory.is_dir():
-            results["errors"]["dir"] = [f"Directory does not exist: {dir_path}"]
+        entries, dir_error = list_directory_files(dir_path)
+        if dir_error is not None:
+            results["errors"]["dir"] = [dir_error]
             return results
 
-        entries = sorted((p for p in directory.iterdir() if p.is_file()), key=lambda p: p.name)
         structured = [p for p in entries if p.suffix.lower() in STRUCTURED_EXTENSIONS]
         pdfs = [p for p in entries if p.suffix.lower() == ".pdf"]
 

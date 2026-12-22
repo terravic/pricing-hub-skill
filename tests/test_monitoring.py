@@ -1,11 +1,12 @@
 """Tests for Real-Time Pricing Load Monitoring, Stalled Bottleneck Tracking, and SLAs."""
 
 import pytest
+from src.monitoring.alert_dispatcher import AlertDispatcher
 from src.monitoring.load_tracker import PricingLoadTracker
 from src.monitoring.bottleneck_analyzer import BottleneckAnalyzer
 from src.models.contract_models import ContractRateCard
 from src.models.claim_models import LineOfBusiness
-from src.models.monitoring_models import LoadStatus, BottleneckReason, AlertSeverity, PricingLoadRecord
+from src.models.monitoring_models import LoadStatus, BottleneckReason, AlertSeverity, AlertType, PricingLoadRecord
 
 
 def test_load_lifecycle_outstanding_to_loaded():
@@ -124,9 +125,10 @@ def test_monitoring_edge_cases_nan_eta_negative_inputs_and_formatting():
     analyzer = BottleneckAnalyzer(outstanding_warning_seconds=30)
     rec = PricingLoadRecord("L-EDGE", "CTR-1", "COMMERCIAL", total_claims=100, elapsed_seconds=45)
 
-    # Non-finite or extreme throughput does not crash calculate_eta
+    # Non-finite, oversized-int, or extreme throughput does not crash calculate_eta
     assert analyzer.calculate_eta(rec, throughput_claims_per_sec=float("nan")) == "UNKNOWN"
     assert analyzer.calculate_eta(rec, throughput_claims_per_sec=float("inf")) == "UNKNOWN"
+    assert analyzer.calculate_eta(rec, throughput_claims_per_sec=10**400) == "UNKNOWN"
     assert analyzer.calculate_eta(rec, throughput_claims_per_sec=1e-300) == "UNKNOWN"
 
     # Date conflict without contract avoids "[ - ]" placeholder; sub-minute timeout avoids "0 mins"
@@ -144,3 +146,29 @@ def test_monitoring_edge_cases_nan_eta_negative_inputs_and_formatting():
         tracker.update_progress("L-NEG", loaded_increment=-1)
     with pytest.raises(ValueError):
         tracker.update_progress("L-NEG", elapsed_seconds=-5)
+
+
+def test_alert_type_enum_formatting_serialization_and_validation_alert():
+    dispatcher = AlertDispatcher()
+    rec = PricingLoadRecord("L-ENUM", "CTR-1", "COMMERCIAL", total_claims=100, elapsed_seconds=15000)
+
+    stall_alert = dispatcher.dispatch_stalled_load_alert(rec, "Root cause", "Action")
+    sla_alert = dispatcher.dispatch_sla_breach_alert(rec)
+    val_alert = dispatcher.dispatch_validation_failure_alert("L-ENUM", 4.5, 9)
+
+    expected = [
+        (stall_alert, AlertType.STALLED_LOAD_DETECTED, "STALLED_LOAD_DETECTED"),
+        (sla_alert, AlertType.SLA_BREACH_WARNING, "SLA_BREACH_WARNING"),
+        (val_alert, AlertType.BATCH_VALIDATION_FAILURE, "BATCH_VALIDATION_FAILURE"),
+    ]
+    for alert, expected_enum, expected_str in expected:
+        assert isinstance(alert.alert_type, AlertType)
+        assert alert.alert_type is expected_enum
+        assert str(alert.alert_type) == expected_str
+        assert f"{alert.alert_type}" == expected_str
+        serialized = alert.to_dict()["alert_type"]
+        assert type(serialized) is str
+        assert serialized == expected_str
+
+    assert val_alert.severity == AlertSeverity.CRITICAL
+    assert "4.5%" in val_alert.message and "9 discrepancies" in val_alert.message

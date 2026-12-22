@@ -86,12 +86,7 @@ class PolicyIndex:
 @dataclass(frozen=True, slots=True)
 class ClaimPolicyContext:
     """Precomputed per-claim policy and surgical-line indexes to avoid O(L^2 * P) rescans."""
-    reduce_50_codes: FrozenSet[str]
-    reduce_50_citation: str
-    mod25_em_codes: FrozenSet[str]
-    mod25_citation: str
-    mod25_carc: str
-    med_nec_by_code: Dict[str, List[Tuple[PolicyRule, FrozenSet[str]]]]
+    policy_index: PolicyIndex
     claim_diags: FrozenSet[str]
     surgical_lines_by_date: Dict[str, Set[int]]
     surgical_line_nums: FrozenSet[int]
@@ -170,12 +165,7 @@ class MPPRModifierEvaluator:
             else frozenset()
         )
         return ClaimPolicyContext(
-            reduce_50_codes=pidx.reduce_50_codes,
-            reduce_50_citation=pidx.reduce_50_citation,
-            mod25_em_codes=pidx.mod25_em_codes,
-            mod25_citation=pidx.mod25_citation,
-            mod25_carc=pidx.mod25_carc,
-            med_nec_by_code=pidx.med_nec_by_code,
+            policy_index=pidx,
             claim_diags=claim_diags,
             surgical_lines_by_date=surgical_lines_by_date,
             surgical_line_nums=frozenset(surgical_nums),
@@ -189,17 +179,11 @@ class MPPRModifierEvaluator:
         _policy_index: Optional[PolicyIndex] = None,
     ) -> Tuple[int, str]:
         """Resolves timely filing day limit and citation from policies or LOB defaults."""
-        if _policy_index is not None:
-            resolved = _policy_index.timely_filing_by_lob.get(claim.line_of_business)
+        if _policy_index is not None or policies:
+            pidx = _policy_index if _policy_index is not None else self.compile_policies(policies)
+            resolved = pidx.timely_filing_by_lob.get(claim.line_of_business)
             if resolved is not None:
                 return resolved
-        elif policies:
-            for pol in policies:
-                if (
-                    pol.timely_filing_limit_days is not None
-                    and claim.line_of_business in _POLICY_TYPE_TO_LOBS.get(pol.policy_type, ())
-                ):
-                    return int(pol.timely_filing_limit_days), f"{pol.policy_id}, {pol.paragraph_id}"
 
         return _TIMELY_FILING_DEFAULT_LIMITS.get(claim.line_of_business, 90), _DEFAULT_TIMELY_CITATION
 
@@ -304,7 +288,7 @@ class MPPRModifierEvaluator:
                 "percentage": pct,
                 "allowable": round(base_rate * s_line.units * pct, 2),
                 "methodology": PricingMethodology.MPPR_SURGICAL if is_mppr else PricingMethodology.FEE_SCHEDULE,
-                "policy_citation": ctx.reduce_50_citation,
+                "policy_citation": ctx.policy_index.reduce_50_citation,
                 "contract_citation": contract_citation,
             }
         return mppr_results
@@ -322,7 +306,8 @@ class MPPRModifierEvaluator:
             return None
 
         ctx = _ctx if _ctx is not None else self.build_claim_context(claim, policies)
-        if line.procedure_code not in ctx.mod25_em_codes:
+        pidx = ctx.policy_index
+        if line.procedure_code not in pidx.mod25_em_codes:
             return None
 
         same_day_surg = ctx.surgical_lines_by_date.get(line.service_date)
@@ -333,12 +318,12 @@ class MPPRModifierEvaluator:
             "passed": False,
             "allowable": 0.00,
             "disposition": ClaimLineDisposition.DENIED,
-            "carc_code": ctx.mod25_carc,
+            "carc_code": pidx.mod25_carc,
             "description": (
                 f"Same-day E&M procedure {line.procedure_code} billed with surgical procedure "
                 "without required Modifier -25."
             ),
-            "policy_citation": ctx.mod25_citation,
+            "policy_citation": pidx.mod25_citation,
         }
 
     def evaluate_bundling_edits(
@@ -351,13 +336,10 @@ class MPPRModifierEvaluator:
         """Checks for incidental or bundled codes (e.g., CPT 99000 under PAYER-RP-018)."""
         if _policy_index is not None:
             bundled_rules = _policy_index.bundled_rules
+        elif policies:
+            bundled_rules = self.compile_policies(policies).bundled_rules
         else:
-            bundled_rules = dict(_DEFAULT_BUNDLED_RULES)
-            for pol in (policies or ()):
-                if pol.rule_action == RuleAction.DENY and pol.denial_carc == CARC_BUNDLED:
-                    citation = f"{pol.policy_id}, {pol.paragraph_id}"
-                    for code in pol.target_procedure_codes:
-                        bundled_rules[code] = (pol.denial_carc, citation)
+            bundled_rules = _DEFAULT_BUNDLED_RULES
 
         bundling_results: Dict[int, Dict[str, Any]] = {}
         for line in claim.lines:
@@ -389,7 +371,7 @@ class MPPRModifierEvaluator:
             return None
 
         ctx = _ctx if _ctx is not None else self.build_claim_context(claim, policies)
-        for pol, req_diags in ctx.med_nec_by_code.get(line.procedure_code, ()):
+        for pol, req_diags in ctx.policy_index.med_nec_by_code.get(line.procedure_code, ()):
             if ctx.claim_diags.isdisjoint(req_diags):
                 return {
                     "passed": False,

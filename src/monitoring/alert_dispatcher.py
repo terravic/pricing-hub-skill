@@ -6,12 +6,13 @@ from typing import List, Optional
 from src.models.monitoring_models import (
     PricingHubAlert,
     AlertSeverity,
+    AlertType,
     PricingLoadRecord,
     LoadStatus,
 )
 
 
-def _format_duration(seconds: int) -> str:
+def format_duration(seconds: int) -> str:
     """Formats a duration in seconds without truncating sub-hour intervals to '0 hours'."""
     if seconds >= 3600:
         hours = seconds / 3600
@@ -32,7 +33,7 @@ class AlertDispatcher:
         self,
         prefix: str,
         severity: AlertSeverity,
-        alert_type: str,
+        alert_type: AlertType | str,
         message: str,
         load_id: str,
         action_required: str,
@@ -59,7 +60,7 @@ class AlertDispatcher:
         return self._emit(
             prefix="STALL",
             severity=AlertSeverity.CRITICAL,
-            alert_type="STALLED_LOAD_DETECTED",
+            alert_type=AlertType.STALLED_LOAD_DETECTED,
             message=f"Pricing Load '{record.load_id}' (Contract: {record.contract_id}) has STALLED. Reason: {root_cause}",
             load_id=record.load_id,
             action_required=action_required,
@@ -70,13 +71,13 @@ class AlertDispatcher:
         record: PricingLoadRecord,
     ) -> PricingHubAlert:
         """Dispatches an alert when load duration exceeds its target SLA."""
-        target_str = _format_duration(record.target_sla_seconds)
-        elapsed_str = _format_duration(record.elapsed_seconds)
+        target_str = format_duration(record.target_sla_seconds)
+        elapsed_str = format_duration(record.elapsed_seconds)
         severity = AlertSeverity.CRITICAL if record.status == LoadStatus.STALLED else AlertSeverity.WARNING
         return self._emit(
             prefix="SLA",
             severity=severity,
-            alert_type="SLA_BREACH_WARNING",
+            alert_type=AlertType.SLA_BREACH_WARNING,
             message=f"Pricing Load '{record.load_id}' has breached target SLA of {target_str} (Elapsed: {elapsed_str}).",
             load_id=record.load_id,
             action_required="Escalate to Pricing Operations Lead; expedite bottleneck resolution.",
@@ -92,7 +93,7 @@ class AlertDispatcher:
         return self._emit(
             prefix="VAL",
             severity=AlertSeverity.CRITICAL,
-            alert_type="BATCH_VALIDATION_FAILURE",
+            alert_type=AlertType.BATCH_VALIDATION_FAILURE,
             message=f"Quality gate breach in Load '{load_id}': {failure_rate_pct}% failure rate ({discrepancy_count} discrepancies).",
             load_id=load_id,
             action_required="Halt production migration. Inspect rate card differences and rerun parity checks.",

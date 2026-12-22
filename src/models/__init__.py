@@ -31,6 +31,7 @@ from src.models.monitoring_models import (
     LoadStatus,
     BottleneckReason,
     AlertSeverity,
+    AlertType,
     PricingLoadRecord,
     PricingHubAlert,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "LoadStatus",
     "BottleneckReason",
     "AlertSeverity",
+    "AlertType",
     "PricingLoadRecord",
     "PricingHubAlert",
 ]

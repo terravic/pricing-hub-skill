@@ -2,21 +2,9 @@
 
 from dataclasses import dataclass, field
 from enum import Enum
-import math
 from typing import List, Optional, Dict, Any, Tuple
+from src.config import coerce_finite_number
 from src.models._serialization import dataclass_to_dict
-
-
-def _coerce_finite_float(value: Any, field_name: str) -> float:
-    if isinstance(value, bool):
-        raise ValueError(f"Field '{field_name}' must be a finite number, got bool {value!r}.")
-    try:
-        num = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Field '{field_name}' must be a finite number, got {value!r}.") from exc
-    if not math.isfinite(num):
-        raise ValueError(f"Field '{field_name}' must be finite, got {value!r}.")
-    return num
 
 
 class LineOfBusiness(str, Enum):
@@ -57,8 +45,8 @@ class ClaimLine:
             self.modifiers = []
         elif not isinstance(self.modifiers, list):
             raise ValueError(f"Field 'modifiers' must be a list, got {type(self.modifiers).__name__}.")
-        self.billed_amount = _coerce_finite_float(self.billed_amount, "billed_amount")
-        self.units = _coerce_finite_float(self.units, "units")
+        self.billed_amount = coerce_finite_number(self.billed_amount, "Field 'billed_amount'", non_negative=True)
+        self.units = coerce_finite_number(self.units, "Field 'units'", non_negative=True)
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclass_to_dict(self)
@@ -91,7 +79,9 @@ class Claim:
             self.metadata = {}
         elif not isinstance(self.metadata, dict):
             raise ValueError(f"Field 'metadata' must be a mapping, got {type(self.metadata).__name__}.")
-        self.total_billed_amount = _coerce_finite_float(self.total_billed_amount, "total_billed_amount")
+        self.total_billed_amount = coerce_finite_number(
+            self.total_billed_amount, "Field 'total_billed_amount'", non_negative=True
+        )
 
     def to_dict(self) -> Dict[str, Any]:
         return dataclass_to_dict(self)
@@ -120,7 +110,7 @@ class Claim:
             principal_diagnosis=data["principal_diagnosis"],
             secondary_diagnoses=data.get("secondary_diagnoses", []),
             lines=lines,
-            total_billed_amount=_coerce_finite_float(data["total_billed_amount"], "total_billed_amount"),
+            total_billed_amount=data["total_billed_amount"],
             facility_type_code=data.get("facility_type_code"),
             admission_date=data.get("admission_date"),
             discharge_date=data.get("discharge_date"),

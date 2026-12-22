@@ -25,11 +25,12 @@ from src.pricing_engine.mppr_modifier_evaluator import (
 )
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _ClaimAdjudicationContext:
     policy_ctx: ClaimPolicyContext
     mppr_map: Dict[int, Dict[str, Any]]
     bundling_map: Dict[int, Dict[str, Any]]
+    drg_priced: bool = False
 
 
 def _make_priced_line(
@@ -70,6 +71,40 @@ def _policy_denial(line: ClaimLine, failure: Dict[str, Any], label: str) -> Pric
         denial_reason_description=failure["description"],
         policy_citations=[failure["policy_citation"]],
         audit_trail=[f"{label} for {line.procedure_code}: {failure['description']}"],
+    )
+
+
+def _deny_out_of_window_line(
+    line: ClaimLine,
+    eff_msg: Optional[str],
+    eff_contract_cit: str,
+) -> PricedClaimLine:
+    return _make_priced_line(
+        line,
+        allowable_amount=0.00,
+        pricing_methodology=PricingMethodology.FEE_SCHEDULE,
+        disposition=ClaimLineDisposition.DENIED,
+        denial_reason_code=CARC_MISSING_INFO,
+        denial_reason_description=eff_msg,
+        contract_citations=[eff_contract_cit],
+        audit_trail=[eff_msg or ""],
+    )
+
+
+def _suspend_high_dollar_line(
+    claim: Claim,
+    line: ClaimLine,
+    contract: ContractRateCard,
+) -> PricedClaimLine:
+    return _make_priced_line(
+        line,
+        allowable_amount=0.00,
+        pricing_methodology=PricingMethodology.DRG_CASE_RATE if line.drg_code else PricingMethodology.FEE_SCHEDULE,
+        disposition=ClaimLineDisposition.SUSPENDED,
+        denial_reason_description="Total billed amount exceeds $100,000 threshold. Suspended for manual clinician itemized review.",
+        policy_citations=["High Dollar Clinical Review Policy (> $100,000 threshold)"],
+        contract_citations=[contract.contract_clauses.get("Section 4.2", "Section 4.2 - Inpatient Case Rates")],
+        audit_trail=[f"Total billed ${claim.total_billed_amount:,.2f} exceeds $100k threshold. Claim line suspended for review."],
     )
 
 
@@ -155,10 +190,10 @@ class PricingRouter:
         line: ClaimLine,
         contract: ContractRateCard,
         drg_code: str,
-        *,
-        drg_priced_for_encounter: bool,
+        adj_ctx: _ClaimAdjudicationContext,
     ) -> PricedClaimLine:
-        if not drg_priced_for_encounter:
+        if not adj_ctx.drg_priced:
+            adj_ctx.drg_priced = True
             allowed, drg_details = self.drg_calc.calculate_claim_drg(claim, line, contract)
             return _make_priced_line(
                 line,
@@ -217,14 +252,25 @@ class PricingRouter:
             ],
         )
 
+    def _build_adjudication_context(
+        self,
+        claim: Claim,
+        contract: ContractRateCard,
+        pidx: PolicyIndex,
+    ) -> _ClaimAdjudicationContext:
+        policy_ctx = self.mod_eval.build_claim_context(claim, _policy_index=pidx)
+        return _ClaimAdjudicationContext(
+            policy_ctx=policy_ctx,
+            mppr_map=self.mod_eval.evaluate_surgical_mppr(claim, contract, _ctx=policy_ctx),
+            bundling_map=self.mod_eval.evaluate_bundling_edits(claim, _policy_index=pidx),
+        )
+
     def _price_active_line(
         self,
         claim: Claim,
         line: ClaimLine,
         contract: ContractRateCard,
         adj_ctx: _ClaimAdjudicationContext,
-        *,
-        drg_priced_for_encounter: bool,
     ) -> PricedClaimLine:
         bundling_hit = adj_ctx.bundling_map.get(line.line_number)
         if bundling_hit is not None:
@@ -251,9 +297,7 @@ class PricingRouter:
         # Inpatient DRG case rate (priced once per encounter to prevent double-counting)
         drg_code = line.drg_code or (claim.metadata.get("drg_code") if isinstance(claim.metadata, dict) else None)
         if drg_code and drg_code in contract.drg_rules:
-            return self._price_drg_line(
-                claim, line, contract, drg_code, drg_priced_for_encounter=drg_priced_for_encounter
-            )
+            return self._price_drg_line(claim, line, contract, drg_code, adj_ctx)
 
         if line.revenue_code:
             rev_priced = self._price_revenue_code_line(line, contract)
@@ -282,7 +326,7 @@ class PricingRouter:
             audit = [f"CPT/HCPCS {line.procedure_code}: Base rate ${fs_details['base_rate']:,.2f} x {line.units} units = ${allowed:,.2f}"]
             if fs_details.get("split_applied"):
                 audit.append(f"Diagnostic split applied: {fs_details['split_applied']}")
-            policy_cits = [adj_ctx.policy_ctx.mod25_citation] if "25" in line.modifiers else []
+            policy_cits = [adj_ctx.policy_ctx.policy_index.mod25_citation] if "25" in line.modifiers else []
             return _make_priced_line(
                 line,
                 allowable_amount=allowed,
@@ -350,7 +394,6 @@ class PricingRouter:
         eff_contract_cit = f"Contract {contract.contract_id} Effective Window ({contract.effective_start} to {contract.effective_end})"
         adj_ctx: Optional[_ClaimAdjudicationContext] = None
         priced_lines: List[PricedClaimLine] = []
-        drg_priced_for_encounter = False
 
         for line in claim.lines:
             # Effective-date check precedes high-dollar suspension so out-of-window >$100k lines still deny CO-16.
@@ -358,45 +401,16 @@ class PricingRouter:
                 line, contract, _eff_window=eff_window
             )
             if not is_effective:
-                priced_lines.append(_make_priced_line(
-                    line,
-                    allowable_amount=0.00,
-                    pricing_methodology=PricingMethodology.FEE_SCHEDULE,
-                    disposition=ClaimLineDisposition.DENIED,
-                    denial_reason_code=CARC_MISSING_INFO,
-                    denial_reason_description=eff_msg,
-                    contract_citations=[eff_contract_cit],
-                    audit_trail=[eff_msg],
-                ))
+                priced_lines.append(_deny_out_of_window_line(line, eff_msg, eff_contract_cit))
                 continue
 
             if is_high_dollar:
-                priced_lines.append(_make_priced_line(
-                    line,
-                    allowable_amount=0.00,
-                    pricing_methodology=PricingMethodology.DRG_CASE_RATE if line.drg_code else PricingMethodology.FEE_SCHEDULE,
-                    disposition=ClaimLineDisposition.SUSPENDED,
-                    denial_reason_description="Total billed amount exceeds $100,000 threshold. Suspended for manual clinician itemized review.",
-                    policy_citations=["High Dollar Clinical Review Policy (> $100,000 threshold)"],
-                    contract_citations=[contract.contract_clauses.get("Section 4.2", "Section 4.2 - Inpatient Case Rates")],
-                    audit_trail=[f"Total billed ${claim.total_billed_amount:,.2f} exceeds $100k threshold. Claim line suspended for review."],
-                ))
+                priced_lines.append(_suspend_high_dollar_line(claim, line, contract))
                 continue
 
             if adj_ctx is None:
-                policy_ctx = self.mod_eval.build_claim_context(claim, _policy_index=pidx)
-                adj_ctx = _ClaimAdjudicationContext(
-                    policy_ctx=policy_ctx,
-                    mppr_map=self.mod_eval.evaluate_surgical_mppr(claim, contract, _ctx=policy_ctx),
-                    bundling_map=self.mod_eval.evaluate_bundling_edits(claim, _policy_index=pidx),
-                )
+                adj_ctx = self._build_adjudication_context(claim, contract, pidx)
 
-            priced_line = self._price_active_line(
-                claim, line, contract, adj_ctx, drg_priced_for_encounter=drg_priced_for_encounter
-            )
-            drg_priced_for_encounter = drg_priced_for_encounter or (
-                priced_line.pricing_methodology == PricingMethodology.DRG_CASE_RATE
-            )
-            priced_lines.append(priced_line)
+            priced_lines.append(self._price_active_line(claim, line, contract, adj_ctx))
 
         return _build_priced_claim(claim, contract, priced_lines, start_time)

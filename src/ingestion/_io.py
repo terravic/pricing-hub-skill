@@ -1,12 +1,41 @@
-"""Shared structured JSON/YAML and PDF I/O helpers for ingestion parsers."""
+"""Shared structured JSON/YAML, directory listing, and PDF I/O helpers for ingestion parsers."""
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, List, Optional, Tuple
 from src.config import load_yaml
 
 STRUCTURED_EXTENSIONS = (".json", ".yaml", ".yml")
 YAML_EXTENSIONS = (".yaml", ".yml")
+
+
+def list_directory_files(dir_path: Path | str) -> Tuple[List[Path], Optional[str]]:
+    """Validates a directory path and returns its immediate regular files sorted by name."""
+    if isinstance(dir_path, str):
+        if not dir_path.strip():
+            return [], f"Directory does not exist: {dir_path!r}"
+        directory = Path(dir_path)
+    elif isinstance(dir_path, Path):
+        directory = dir_path
+    else:
+        return [], f"Directory does not exist: {dir_path!r}"
+
+    try:
+        entries = list(directory.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return [], f"Directory does not exist: {dir_path}"
+    except (OSError, ValueError) as exc:
+        return [], f"Cannot read directory {dir_path!r}: {exc}"
+
+    files: List[Path] = []
+    for entry in entries:
+        try:
+            if entry.is_file():
+                files.append(entry)
+        except OSError:
+            continue
+    files.sort(key=lambda p: p.name)
+    return files, None
 
 
 def load_structured_file(path: Path | str) -> Any:

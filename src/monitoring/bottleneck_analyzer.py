@@ -1,16 +1,15 @@
 """Bottleneck Identification & Root-Cause Diagnostic Analyzer."""
 
 from datetime import datetime, timedelta, timezone
-import math
 from typing import Optional, Tuple
-from src.config import get_sla_threshold
+from src.config import get_sla_threshold, is_finite_number
 from src.models.monitoring_models import (
     BottleneckReason,
     PricingLoadRecord,
     LoadStatus,
 )
 from src.models.contract_models import ContractRateCard
-from src.monitoring.alert_dispatcher import _format_duration
+from src.monitoring.alert_dispatcher import format_duration
 
 
 class BottleneckAnalyzer:
@@ -78,8 +77,8 @@ class BottleneckAnalyzer:
             and is_incomplete
             and record.elapsed_seconds > self.outstanding_warning_seconds
         ):
-            elapsed_label = _format_duration(record.elapsed_seconds)
-            limit_label = _format_duration(self.outstanding_warning_seconds)
+            elapsed_label = format_duration(record.elapsed_seconds)
+            limit_label = format_duration(self.outstanding_warning_seconds)
             return (
                 BottleneckReason.DEPENDENCY_TIMEOUT,
                 f"Load processing time ({elapsed_label}) exceeded outstanding threshold ({limit_label}).",
@@ -100,12 +99,7 @@ class BottleneckAnalyzer:
             return "STALLED - ETA PAUSED"
 
         remaining = max(0, record.total_claims - (record.loaded_claims + record.failed_claims))
-        if (
-            isinstance(throughput_claims_per_sec, bool)
-            or not isinstance(throughput_claims_per_sec, (int, float))
-            or not math.isfinite(throughput_claims_per_sec)
-            or throughput_claims_per_sec <= 0
-        ):
+        if not is_finite_number(throughput_claims_per_sec) or throughput_claims_per_sec <= 0:
             return "UNKNOWN"
 
         secs_needed = remaining / throughput_claims_per_sec

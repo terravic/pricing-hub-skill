@@ -1,8 +1,32 @@
 """Fee Schedule / RBRVS Rate Calculator."""
 
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 from src.models.claim_models import ClaimLine
 from src.models.contract_models import ContractRateCard, PricingMethodology
+
+_COMPONENT_SPLITS: Tuple[Tuple[str, str], ...] = (
+    ("26", "26 - Professional Component"),
+    ("TC", "TC - Technical Component"),
+)
+
+
+def _resolve_fee_entry(
+    proc_code: str,
+    modifiers: List[str],
+    fee_schedule: Dict[str, float],
+) -> Optional[Tuple[str, float, Optional[str]]]:
+    for mod, split_label in _COMPONENT_SPLITS:
+        if mod in modifiers:
+            comp_key = f"{proc_code}-{mod}"
+            comp_rate = fee_schedule.get(comp_key)
+            if comp_rate is not None:
+                return comp_key, comp_rate, split_label
+            break
+
+    base_rate = fee_schedule.get(proc_code)
+    if base_rate is None:
+        return None
+    return proc_code, base_rate, None
 
 
 class FeeScheduleCalculator:
@@ -16,35 +40,11 @@ class FeeScheduleCalculator:
         """Calculates allowable for a single claim line against the contract fee schedule.
         Returns (allowable_amount, calculation_metadata).
         """
-        proc_code = line.procedure_code
-        modifiers = line.modifiers
-        fee_schedule = contract.fee_schedule
+        resolved = _resolve_fee_entry(line.procedure_code, line.modifiers, contract.fee_schedule)
+        if resolved is None:
+            return None, {"reason": f"Procedure {line.procedure_code} not found in fee schedule"}
 
-        target_key = proc_code
-        split_applied: Optional[str] = None
-        base_rate: Optional[float] = None
-
-        if modifiers:
-            if "26" in modifiers:
-                key_26 = f"{proc_code}-26"
-                rate_26 = fee_schedule.get(key_26)
-                if rate_26 is not None:
-                    target_key = key_26
-                    base_rate = rate_26
-                    split_applied = "26 - Professional Component"
-            elif "TC" in modifiers:
-                key_tc = f"{proc_code}-TC"
-                rate_tc = fee_schedule.get(key_tc)
-                if rate_tc is not None:
-                    target_key = key_tc
-                    base_rate = rate_tc
-                    split_applied = "TC - Technical Component"
-
-        if base_rate is None:
-            base_rate = fee_schedule.get(proc_code)
-            if base_rate is None:
-                return None, {"reason": f"Procedure {proc_code} not found in fee schedule"}
-
+        target_key, base_rate, split_applied = resolved
         allowable = round(base_rate * line.units, 2)
         citation = (
             contract.contract_clauses.get("Section 6.4", "Section 6.4 - Diagnostic Splitting")

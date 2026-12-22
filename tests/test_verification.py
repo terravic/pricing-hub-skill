@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import pytest
 from src.verification.discrepancy_detector import DiscrepancyDetector
 from src.verification.audit_log_generator import AuditLogGenerator
 from src.verification.validation_runner import ValidationRunner
@@ -280,3 +281,68 @@ def test_validation_runner_malformed_item_bom_and_empty_dir_override(repo_root: 
         priced,
         {"expected_total_allowable": 165.0, "expected_disposition": "PAID", "line_expectations": None},
     ) == []
+
+
+def test_validation_runner_missing_files_non_dict_entries_and_loop_scope_rejection(
+    repo_root: Path, tmp_path: Path
+):
+    runner = ValidationRunner(
+        contracts_dir=str(repo_root / "data" / "contracts"),
+        policies_dir=str(repo_root / "data" / "policies"),
+    )
+
+    # 1. Missing .json and .x12 files propagate FileNotFoundError (not swallowed into load_errors)
+    with pytest.raises(FileNotFoundError):
+        runner.run_validation(str(tmp_path / "missing_claims.json"))
+    with pytest.raises(FileNotFoundError):
+        runner.run_validation(str(tmp_path / "missing_claims.x12"))
+
+    # 2. Non-dict entries, negative amounts, and X12-loop parse/scope errors fail closed with preserved claim_ids
+    edge_file = tmp_path / "edge_claims.json"
+    edge_file.write_text(json.dumps([
+        "not-a-dict",
+        123,
+        {
+            "claim_type": "DENTAL",
+            "line_of_business": "COMMERCIAL",
+            "loop_2300": {"claim_id": "CLM-LOOP-DENT-VAL", "total_charge_amount": 85.0},
+            "loop_2400": [],
+        },
+        {
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "INVALID_LOB",
+            "loop_2300": {"clm_01": "CLM-LOOP-BAD-VAL", "clm_02": 100.0},
+            "loop_2400": [],
+        },
+        {
+            "claim_id": "CLM-NEG-VAL",
+            "claim_type": "PROFESSIONAL",
+            "line_of_business": "COMMERCIAL",
+            "member_id": "MEM-COMM-001",
+            "billing_provider_npi": "1982730192",
+            "rendering_provider_npi": "1982730192",
+            "principal_diagnosis": "I10",
+            "total_billed_amount": 250.0,
+            "lines": [{"line_number": 1, "procedure_code": "99214", "billed_amount": -250.0}],
+        },
+    ]), encoding="utf-8")
+    res = runner.run_validation(str(edge_file))
+    assert res["total_claims"] == 5
+    assert res["passed_claims"] == 0
+    assert res["failed_claims"] == 5
+    assert res["total_allowable"] == 0.0
+    assert res["load_errors"] == []
+    assert [d["calculated_disposition"] for d in res["discrepancies"]] == [
+        "PARSE_ERROR",
+        "PARSE_ERROR",
+        "REJECTED",
+        "PARSE_ERROR",
+        "PARSE_ERROR",
+    ]
+    assert [d["claim_id"] for d in res["discrepancies"]] == [
+        "INDEX-0",
+        "INDEX-1",
+        "CLM-LOOP-DENT-VAL",
+        "CLM-LOOP-BAD-VAL",
+        "CLM-NEG-VAL",
+    ]

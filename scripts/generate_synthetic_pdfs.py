@@ -2,31 +2,83 @@
 and realistic X12 EDI claims data to provide comprehensive test data for the Pricing Hub Skill.
 """
 
-import os
-import json
 import csv
+import json
+from pathlib import Path
+from typing import Any
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.lib import colors
 
 
-BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+BASE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = BASE_DIR / "data"
+_PDF_MARGIN = 40
+
+
+def _get_pdf_styles():
+    styles = getSampleStyleSheet()
+    return styles["Title"], styles["Heading2"], styles["Heading3"], styles["Normal"]
+
+
+def _write_pdf(path: Path, story: list[Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = SimpleDocTemplate(
+        str(path),
+        pagesize=letter,
+        rightMargin=_PDF_MARGIN,
+        leftMargin=_PDF_MARGIN,
+        topMargin=_PDF_MARGIN,
+        bottomMargin=_PDF_MARGIN,
+    )
+    doc.build(story)
+
+
+def _styled_table(
+    rows: list[list[str]],
+    col_widths: list[int],
+    header_hex: str,
+    grid_hex: str,
+    alt_row_hex: str,
+    *,
+    header_bottom_padding: int | None = None,
+) -> Table:
+    commands: list[Any] = [
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(header_hex)),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+    ]
+    if header_bottom_padding is not None:
+        commands.append(("BOTTOMPADDING", (0, 0), (-1, 0), header_bottom_padding))
+    commands.extend([
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor(grid_hex)),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor(alt_row_hex)]),
+    ])
+    table = Table(rows, colWidths=col_widths)
+    table.setStyle(TableStyle(commands))
+    return table
 
 
 def generate_contract_pdfs():
-    contracts_dir = os.path.join(DATA_DIR, "contracts")
-    styles = getSampleStyleSheet()
-    title_style = styles["Title"]
-    h2_style = styles["Heading2"]
-    h3_style = styles["Heading3"]
-    body_style = styles["Normal"]
+    contracts_dir = DATA_DIR / "contracts"
+    title_style, h2_style, h3_style, body_style = _get_pdf_styles()
 
     # 1. Commercial Provider Contract PDF
-    comm_pdf_path = os.path.join(contracts_dir, "commercial_provider_contract.pdf")
-    doc = SimpleDocTemplate(comm_pdf_path, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story = [
+    comm_table_data = [
+        ["CPT/HCPCS", "Description", "Contracted Allowable"],
+        ["99213", "Office Visit - Level 3 Established", "$120.00"],
+        ["99214", "Office Visit - Level 4 Established", "$165.00"],
+        ["99215", "Office Visit - Level 5 Established", "$225.00"],
+        ["29881", "Knee Arthroscopy w/ Meniscectomy", "$1,250.00"],
+        ["29882", "Knee Arthroscopy w/ Meniscus Repair", "$1,400.00"],
+        ["71046", "Chest X-Ray 2 Views (Global)", "$85.00"],
+        ["71046-26", "Chest X-Ray (Professional)", "$35.00"],
+        ["71046-TC", "Chest X-Ray (Technical)", "$50.00"],
+        ["93000", "Electrocardiogram Routine (Global)", "$60.00"],
+        ["99000", "Specimen Handling & Transport", "$0.00 (Bundled)"],
+    ]
+    _write_pdf(contracts_dir / "commercial_provider_contract.pdf", [
         Paragraph("MASTER PARTICIPATING PROVIDER SERVICES AGREEMENT", title_style),
         Paragraph("Contract Reference: CTR-COMM-2026", h3_style),
         Spacer(1, 10),
@@ -48,37 +100,18 @@ def generate_contract_pdfs():
         Paragraph("<b>Section 8.2 - Bundled & Incidental Codes:</b> Incidental services including CPT 99000 (specimen handling) are deemed bundled into primary evaluation or venipuncture services and are non-reimbursable (CARC CO-97).", body_style),
         Spacer(1, 15),
         Paragraph("EXHIBIT A: COMMERCIAL FEE SCHEDULE (EXCERPT)", h2_style),
-    ]
-
-    table_data = [
-        ["CPT/HCPCS", "Description", "Contracted Allowable"],
-        ["99213", "Office Visit - Level 3 Established", "$120.00"],
-        ["99214", "Office Visit - Level 4 Established", "$165.00"],
-        ["99215", "Office Visit - Level 5 Established", "$225.00"],
-        ["29881", "Knee Arthroscopy w/ Meniscectomy", "$1,250.00"],
-        ["29882", "Knee Arthroscopy w/ Meniscus Repair", "$1,400.00"],
-        ["71046", "Chest X-Ray 2 Views (Global)", "$85.00"],
-        ["71046-26", "Chest X-Ray (Professional)", "$35.00"],
-        ["71046-TC", "Chest X-Ray (Technical)", "$50.00"],
-        ["93000", "Electrocardiogram Routine (Global)", "$60.00"],
-        ["99000", "Specimen Handling & Transport", "$0.00 (Bundled)"],
-    ]
-    t = Table(table_data, colWidths=[100, 260, 140])
-    t.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#1A365D")),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('BOTTOMPADDING', (0, 0), (-1, 0), 6),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
-    ]))
-    story.append(t)
-    doc.build(story)
+        _styled_table(
+            comm_table_data,
+            col_widths=[100, 260, 140],
+            header_hex="#1A365D",
+            grid_hex="#CBD5E1",
+            alt_row_hex="#F8FAFC",
+            header_bottom_padding=6,
+        ),
+    ])
 
     # 2. Medicare Advantage Contract PDF
-    med_pdf_path = os.path.join(contracts_dir, "medicare_advantage_contract.pdf")
-    doc2 = SimpleDocTemplate(med_pdf_path, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story2 = [
+    _write_pdf(contracts_dir / "medicare_advantage_contract.pdf", [
         Paragraph("MEDICARE ADVANTAGE PARTICIPATING PROVIDER AGREEMENT", title_style),
         Paragraph("Contract Reference: CTR-MED-ADV-2026", h3_style),
         Spacer(1, 10),
@@ -93,13 +126,10 @@ def generate_contract_pdfs():
         Spacer(1, 8),
         Paragraph("SECTION 6.1 - TIMELY FILING LIMIT", h2_style),
         Paragraph("Medicare Advantage claims must be filed within 365 calendar days from the date of service in accordance with CMS regulations.", body_style),
-    ]
-    doc2.build(story2)
+    ])
 
     # 3. Medicaid Managed Care Contract PDF
-    mcd_pdf_path = os.path.join(contracts_dir, "medicaid_managed_care_contract.pdf")
-    doc3 = SimpleDocTemplate(mcd_pdf_path, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story3 = [
+    _write_pdf(contracts_dir / "medicaid_managed_care_contract.pdf", [
         Paragraph("MEDICAID MANAGED CARE ORGANIZATION (MCO) AGREEMENT", title_style),
         Paragraph("Contract Reference: CTR-MCD-MCO-2026", h3_style),
         Spacer(1, 10),
@@ -107,113 +137,91 @@ def generate_contract_pdfs():
         Spacer(1, 12),
         Paragraph("SECTION 1.4 - STATE MEDICAID FEE BASE", h2_style),
         Paragraph("Reimbursement is established pursuant to the State Department of Health Medicaid Fee Schedule (base rate $6,100.00 for inpatient DRG). Timely filing limit is 180 calendar days.", body_style),
-    ]
-    doc3.build(story3)
+    ])
     print("Contract PDFs generated.")
 
 
 def generate_policy_pdfs():
-    policies_dir = os.path.join(DATA_DIR, "policies")
-    styles = getSampleStyleSheet()
-    title_style = styles["Title"]
-    h2_style = styles["Heading2"]
-    body_style = styles["Normal"]
+    policies_dir = DATA_DIR / "policies"
+    title_style, h2_style, _, body_style = _get_pdf_styles()
 
-    # 1. CMS NCD 220.4 PDF
-    ncd_pdf = os.path.join(policies_dir, "CMS_NCD_220_4_Cardiac_Diagnostic_Ultrasound.pdf")
-    doc_ncd = SimpleDocTemplate(ncd_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_ncd = [
-        Paragraph("CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)", title_style),
-        Paragraph("National Coverage Determination (NCD) 220.4: Diagnostic Ultrasound in Cardiac Procedures", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Effective Date:</b> January 1, 2026 | <b>Tracking Code:</b> CMS-NCD-220.4", body_style),
-        Paragraph("<b>Target Procedure Codes:</b> 93000, 93000-26, 93000-TC (Electrocardiogram and Cardiac Ultrasound)", body_style),
-        Spacer(1, 10),
-        Paragraph("<b>Coverage Criteria & Medical Necessity (Paragraph 3.1(a)):</b>", body_style),
-        Paragraph("Diagnostic cardiac evaluation is covered when the primary clinical indication demonstrates medical necessity, defined as documented atherosclerotic heart disease (ICD-10 I25.10), heart failure (I50.9), essential hypertension (I10), or acute chest pain (R07.9). Services billed without a qualifying medical necessity diagnosis are denied under CARC CO-16.", body_style),
+    policy_specs = [
+        (
+            "CMS_NCD_220_4_Cardiac_Diagnostic_Ultrasound.pdf",
+            "CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)",
+            "National Coverage Determination (NCD) 220.4: Diagnostic Ultrasound in Cardiac Procedures",
+            [
+                "<b>Effective Date:</b> January 1, 2026 | <b>Tracking Code:</b> CMS-NCD-220.4",
+                "<b>Target Procedure Codes:</b> 93000, 93000-26, 93000-TC (Electrocardiogram and Cardiac Ultrasound)",
+                Spacer(1, 10),
+                "<b>Coverage Criteria & Medical Necessity (Paragraph 3.1(a)):</b>",
+                "Diagnostic cardiac evaluation is covered when the primary clinical indication demonstrates medical necessity, defined as documented atherosclerotic heart disease (ICD-10 I25.10), heart failure (I50.9), essential hypertension (I10), or acute chest pain (R07.9). Services billed without a qualifying medical necessity diagnosis are denied under CARC CO-16.",
+            ],
+        ),
+        (
+            "CMS_LCD_L33587_Spinal_Injections_Interventions.pdf",
+            "CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)",
+            "Local Coverage Determination (LCD) L33587: Spinal Injections for Pain Interventions",
+            [
+                "<b>Paragraph 4.2(b) - Clinical Documentation Criteria:</b>",
+                "Facet joint and interventional spinal injections (CPT 64490, 64493) require prior authorization and documented failed conservative therapy with qualifying diagnosis (M54.5, M47.816). Non-qualifying claims deny with CARC CO-16.",
+            ],
+        ),
+        (
+            "PAYER_RP_042_Multiple_Procedure_Payment_Reduction.pdf",
+            "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-042",
+            "Multiple Procedure Payment Reduction (MPPR) for Surgical Procedures",
+            [
+                "<b>Paragraph 4.1 - Methodology and Application:</b>",
+                "When multiple surgical procedures are performed during the same operative session by the same provider, the highest-valued procedure is reimbursed at 100% of the contracted fee schedule. The secondary and all subsequent qualifying surgical procedures (e.g. CPT 29882 billed with 29881) are reduced by fifty percent (50%). Modifier 51 or MPPR edits indicate the secondary procedure discount.",
+            ],
+        ),
+        (
+            "PAYER_RP_109_Same_Day_EM_Modifier_25.pdf",
+            "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-109",
+            "Same-Day Evaluation & Management with Procedure (Modifier -25)",
+            [
+                "<b>Paragraph 3.2 - Documentation Criteria:</b>",
+                "Evaluation and Management (E&M) services (CPT 99213, 99214, 99215) billed on the same date of service as a minor surgical procedure are payable only when appended with Modifier -25 indicating a significant, separately identifiable medical service. Claims lacking Modifier -25 are denied with CARC CO-16.",
+            ],
+        ),
+        (
+            "PAYER_RP_018_Incidental_Bundled_Services.pdf",
+            "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-018",
+            "Incidental and Bundled Medical Services Policy",
+            [
+                "<b>Paragraph 5.1 - Specimen Handling Bundling:</b>",
+                "CPT 99000 (specimen handling) is an integral component of routine office visits and venipuncture. It is considered bundled and non-reimbursable. Disallowed line items receive CARC CO-97.",
+            ],
+        ),
+        (
+            "PAYER_RP_003_Timely_Filing_Limit.pdf",
+            "COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-003",
+            "Contractual Timely Filing Limits",
+            [
+                "<b>Paragraph 1.2 - Commercial 90-Day Submission Deadline:</b>",
+                "Claims submitted later than 90 calendar days from the date of service are denied as untimely filing under CARC CO-29. Members are held harmless from billed charges.",
+            ],
+        ),
     ]
-    doc_ncd.build(story_ncd)
 
-    # 2. CMS LCD L33587 PDF
-    lcd_pdf = os.path.join(policies_dir, "CMS_LCD_L33587_Spinal_Injections_Interventions.pdf")
-    doc_lcd = SimpleDocTemplate(lcd_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_lcd = [
-        Paragraph("CENTERS FOR MEDICARE & MEDICAID SERVICES (CMS)", title_style),
-        Paragraph("Local Coverage Determination (LCD) L33587: Spinal Injections for Pain Interventions", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Paragraph 4.2(b) - Clinical Documentation Criteria:</b>", body_style),
-        Paragraph("Facet joint and interventional spinal injections (CPT 64490, 64493) require prior authorization and documented failed conservative therapy with qualifying diagnosis (M54.5, M47.816). Non-qualifying claims deny with CARC CO-16.", body_style),
-    ]
-    doc_lcd.build(story_lcd)
-
-    # 3. Commercial Policy RP-042 (MPPR) PDF
-    rp042_pdf = os.path.join(policies_dir, "PAYER_RP_042_Multiple_Procedure_Payment_Reduction.pdf")
-    doc_rp042 = SimpleDocTemplate(rp042_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_rp042 = [
-        Paragraph("COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-042", title_style),
-        Paragraph("Multiple Procedure Payment Reduction (MPPR) for Surgical Procedures", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Paragraph 4.1 - Methodology and Application:</b>", body_style),
-        Paragraph("When multiple surgical procedures are performed during the same operative session by the same provider, the highest-valued procedure is reimbursed at 100% of the contracted fee schedule. The secondary and all subsequent qualifying surgical procedures (e.g. CPT 29882 billed with 29881) are reduced by fifty percent (50%). Modifier 51 or MPPR edits indicate the secondary procedure discount.", body_style),
-    ]
-    doc_rp042.build(story_rp042)
-
-    # 4. Commercial Policy RP-109 (Modifier -25) PDF
-    rp109_pdf = os.path.join(policies_dir, "PAYER_RP_109_Same_Day_EM_Modifier_25.pdf")
-    doc_rp109 = SimpleDocTemplate(rp109_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_rp109 = [
-        Paragraph("COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-109", title_style),
-        Paragraph("Same-Day Evaluation & Management with Procedure (Modifier -25)", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Paragraph 3.2 - Documentation Criteria:</b>", body_style),
-        Paragraph("Evaluation and Management (E&M) services (CPT 99213, 99214, 99215) billed on the same date of service as a minor surgical procedure are payable only when appended with Modifier -25 indicating a significant, separately identifiable medical service. Claims lacking Modifier -25 are denied with CARC CO-16.", body_style),
-    ]
-    doc_rp109.build(story_rp109)
-
-    # 5. Commercial Policy RP-018 (Bundled Services) PDF
-    rp018_pdf = os.path.join(policies_dir, "PAYER_RP_018_Incidental_Bundled_Services.pdf")
-    doc_rp018 = SimpleDocTemplate(rp018_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_rp018 = [
-        Paragraph("COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-018", title_style),
-        Paragraph("Incidental and Bundled Medical Services Policy", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Paragraph 5.1 - Specimen Handling Bundling:</b>", body_style),
-        Paragraph("CPT 99000 (specimen handling) is an integral component of routine office visits and venipuncture. It is considered bundled and non-reimbursable. Disallowed line items receive CARC CO-97.", body_style),
-    ]
-    doc_rp018.build(story_rp018)
-
-    # 6. Commercial Policy RP-003 (Timely Filing) PDF
-    rp003_pdf = os.path.join(policies_dir, "PAYER_RP_003_Timely_Filing_Limit.pdf")
-    doc_rp003 = SimpleDocTemplate(rp003_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story_rp003 = [
-        Paragraph("COMMERCIAL REIMBURSEMENT POLICY: PAYER-RP-003", title_style),
-        Paragraph("Contractual Timely Filing Limits", h2_style),
-        Spacer(1, 12),
-        Paragraph("<b>Paragraph 1.2 - Commercial 90-Day Submission Deadline:</b>", body_style),
-        Paragraph("Claims submitted later than 90 calendar days from the date of service are denied as untimely filing under CARC CO-29. Members are held harmless from billed charges.", body_style),
-    ]
-    doc_rp003.build(story_rp003)
+    for filename, title, heading, body_items in policy_specs:
+        story: list[Any] = [
+            Paragraph(title, title_style),
+            Paragraph(heading, h2_style),
+            Spacer(1, 12),
+        ]
+        for item in body_items:
+            story.append(Paragraph(item, body_style) if isinstance(item, str) else item)
+        _write_pdf(policies_dir / filename, story)
     print("Policy PDFs generated.")
 
 
 def generate_sbc_pdfs():
-    benefits_dir = os.path.join(DATA_DIR, "benefits")
-    styles = getSampleStyleSheet()
-    title_style = styles["Title"]
-    h2_style = styles["Heading2"]
-    body_style = styles["Normal"]
+    benefits_dir = DATA_DIR / "benefits"
+    title_style, h2_style, _, body_style = _get_pdf_styles()
 
     # 1. Commercial SBC PDF
-    comm_sbc_pdf = os.path.join(benefits_dir, "SBC_Commercial_Silver_PPO_2000.pdf")
-    doc = SimpleDocTemplate(comm_sbc_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story = [
-        Paragraph("SUMMARY OF BENEFITS AND COVERAGE (SBC)", title_style),
-        Paragraph("Plan: Premier Silver PPO 2000 | Coverage Period: 01/01/2026 - 12/31/2026", h2_style),
-        Spacer(1, 10),
-        Paragraph("This document provides a summary of cost-sharing responsibilities, deductible accumulators, and coverage limits for Member MEM-COMM-001.", body_style),
-        Spacer(1, 12),
-    ]
-
     sbc_table = [
         ["Important Questions", "Answers", "Why This Matters"],
         ["Overall Deductible?", "$2,000 Individual / $4,000 Family", "You must pay this amount before plan begins paying."],
@@ -224,44 +232,42 @@ def generate_sbc_pdfs():
         ["Out-of-Pocket Maximum?", "$7,500 Individual", "The most you will pay during the policy year."],
         ["OOP Accumulated?", "$2,100.00 accumulated", "$5,400.00 remaining until 100% plan payment."],
     ]
-    t = Table(sbc_table, colWidths=[140, 180, 200])
-    t.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#0D9488")),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#99F6E4")),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor("#F0FDFA")]),
-    ]))
-    story.append(t)
-    doc.build(story)
+    _write_pdf(benefits_dir / "SBC_Commercial_Silver_PPO_2000.pdf", [
+        Paragraph("SUMMARY OF BENEFITS AND COVERAGE (SBC)", title_style),
+        Paragraph("Plan: Premier Silver PPO 2000 | Coverage Period: 01/01/2026 - 12/31/2026", h2_style),
+        Spacer(1, 10),
+        Paragraph("This document provides a summary of cost-sharing responsibilities, deductible accumulators, and coverage limits for Member MEM-COMM-001.", body_style),
+        Spacer(1, 12),
+        _styled_table(
+            sbc_table,
+            col_widths=[140, 180, 200],
+            header_hex="#0D9488",
+            grid_hex="#99F6E4",
+            alt_row_hex="#F0FDFA",
+        ),
+    ])
 
     # 2. Medicare Advantage SBC PDF
-    med_sbc_pdf = os.path.join(benefits_dir, "SBC_Medicare_Advantage_Choice_Plus.pdf")
-    doc2 = SimpleDocTemplate(med_sbc_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story2 = [
+    _write_pdf(benefits_dir / "SBC_Medicare_Advantage_Choice_Plus.pdf", [
         Paragraph("SUMMARY OF BENEFITS: MEDICARE ADVANTAGE", title_style),
         Paragraph("Plan: National Medicare Choice Plus | Member: MEM-MED-042", h2_style),
         Spacer(1, 10),
         Paragraph("<b>Deductible:</b> $0.00 | <b>PCP Copay:</b> $0.00 | <b>Specialist Copay:</b> $35.00 | <b>Inpatient Hospital:</b> $295/day (Days 1-5) | <b>OOP Max:</b> $3,400.00", body_style),
-    ]
-    doc2.build(story2)
+    ])
 
     # 3. Medicaid SBC PDF
-    mcd_sbc_pdf = os.path.join(benefits_dir, "SBC_Medicaid_Community_Health_Plan.pdf")
-    doc3 = SimpleDocTemplate(mcd_sbc_pdf, pagesize=letter, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
-    story3 = [
+    _write_pdf(benefits_dir / "SBC_Medicaid_Community_Health_Plan.pdf", [
         Paragraph("MEMBER BENEFIT SUMMARY: MEDICAID MCO", title_style),
         Paragraph("Plan: Community State Health Plan | Member: MEM-MCD-089", h2_style),
         Spacer(1, 10),
         Paragraph("<b>Cost Sharing:</b> $0.00 Copay / $0.00 Deductible for all essential health benefits.", body_style),
-    ]
-    doc3.build(story3)
+    ])
     print("SBC PDFs generated.")
 
 
 def generate_x12_edi_samples():
-    x12_dir = os.path.join(DATA_DIR, "claims_x12")
-    os.makedirs(x12_dir, exist_ok=True)
+    x12_dir = DATA_DIR / "claims_x12"
+    x12_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. 837P Professional Claim Sample (X12 EDI)
     edi_837p = (
@@ -283,8 +289,7 @@ def generate_x12_edi_samples():
         "GE*1*1~\n"
         "IEA*1*000000001~"
     )
-    with open(os.path.join(x12_dir, "sample_837p_professional.x12"), "w", encoding="utf-8") as f:
-        f.write(edi_837p)
+    (x12_dir / "sample_837p_professional.x12").write_text(edi_837p, encoding="utf-8")
 
     # 2. 837I Facility Inpatient Claim Sample (X12 EDI)
     edi_837i = (
@@ -308,8 +313,7 @@ def generate_x12_edi_samples():
         "GE*1*2~\n"
         "IEA*1*000000002~"
     )
-    with open(os.path.join(x12_dir, "sample_837i_facility.x12"), "w", encoding="utf-8") as f:
-        f.write(edi_837i)
+    (x12_dir / "sample_837i_facility.x12").write_text(edi_837i, encoding="utf-8")
 
     # 3. 837D Dental Excluded Claim Sample (X12 EDI)
     edi_837d = (
@@ -324,8 +328,7 @@ def generate_x12_edi_samples():
         "GE*1*3~\n"
         "IEA*1*000000003~"
     )
-    with open(os.path.join(x12_dir, "sample_837d_dental_excluded.x12"), "w", encoding="utf-8") as f:
-        f.write(edi_837d)
+    (x12_dir / "sample_837d_dental_excluded.x12").write_text(edi_837d, encoding="utf-8")
 
     # 4. JSON output structure mimicking x12-to-json-parser skill
     parsed_x12 = {
@@ -355,15 +358,15 @@ def generate_x12_edi_samples():
             }
         ],
     }
-    with open(os.path.join(x12_dir, "sample_parsed_x12_loops.json"), "w", encoding="utf-8") as f:
+    with (x12_dir / "sample_parsed_x12_loops.json").open("w", encoding="utf-8") as f:
         json.dump(parsed_x12, f, indent=2)
 
     print("X12 EDI and parsed loop samples generated.")
 
 
 def generate_combined_integration_test_file():
-    integ_dir = os.path.join(DATA_DIR, "integration_tests")
-    os.makedirs(integ_dir, exist_ok=True)
+    integ_dir = DATA_DIR / "integration_tests"
+    integ_dir.mkdir(parents=True, exist_ok=True)
 
     rows = [
         {
@@ -473,14 +476,14 @@ def generate_combined_integration_test_file():
         },
     ]
 
-    csv_path = os.path.join(integ_dir, "cog_integration_test_file.csv")
-    with open(csv_path, "w", newline="", encoding="utf-8") as f:
+    csv_path = integ_dir / "cog_integration_test_file.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
 
-    json_path = os.path.join(integ_dir, "cog_integration_test_file.json")
-    with open(json_path, "w", encoding="utf-8") as f:
+    json_path = integ_dir / "cog_integration_test_file.json"
+    with json_path.open("w", encoding="utf-8") as f:
         json.dump(rows, f, indent=2)
 
     print("Combined integration test file (CSV & JSON) generated.")
